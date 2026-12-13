@@ -87,6 +87,7 @@ async function generateDriverAuthorizationPDF(driver, truckLabel) {
   ];
 
   const attached = [];
+  const linkedOnly = [];
   doc.setFontSize(9.5);
   docCatalog.forEach((d) => {
     const has = Boolean(driver.docs && driver.docs[d.key]);
@@ -94,7 +95,13 @@ async function generateDriverAuthorizationPDF(driver, truckLabel) {
     doc.setTextColor(has ? 5 : 148, has ? 150 : 163, has ? 105 : 184);
     doc.text(has ? `[OK] ${d.label}` : `[Pendiente] ${d.label}`, margin + 2, y);
     y += 6.5;
-    if (has) attached.push({ label: d.label, data: driver.docs[d.key] });
+    if (!has) return;
+    // Copia comprimida guardada para el PDF; o data URL antigua
+    const stored = driver.docsPdf && driver.docsPdf[d.key];
+    const legacy = String(driver.docs[d.key] || '').startsWith('data:image/') ? driver.docs[d.key] : '';
+    const data = stored || legacy;
+    if (data) attached.push({ label: d.label, data });
+    else linkedOnly.push(d.label);
   });
 
   // Páginas siguientes: 2 documentos por página para lectura nítida
@@ -121,6 +128,31 @@ async function generateDriverAuthorizationPDF(driver, truckLabel) {
       doc.text(slice[j].label, margin + 4, boxY + 6);
       await addImageFitted(doc, slice[j].data, margin + 3, boxY + 11, contentW - 6, boxH - 14);
     }
+  }
+
+  // Documentos que existen pero no son imágenes (PDF/Word/Excel): se avisa en el PDF
+  if (linkedOnly.length) {
+    doc.addPage();
+    doc.setFillColor(15, 23, 42);
+    doc.rect(0, 0, pageW, 14, 'F');
+    doc.setTextColor(255, 255, 255);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(10);
+    doc.text(`${driver.name} (${driver.rut}) — Documentos adjuntos`, margin, 9.5);
+    doc.setTextColor(15, 23, 42);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(10.5);
+    let ly = 28;
+    doc.text('Los siguientes documentos están adjuntos en la ficha digital:', margin, ly);
+    ly += 8;
+    linkedOnly.forEach((label) => {
+      doc.text(`• ${label}`, margin + 2, ly);
+      ly += 7;
+    });
+    ly += 4;
+    doc.setFontSize(9);
+    doc.setTextColor(100, 116, 139);
+    doc.text('Ábrelos desde la app (Administrador → Choferes → Ver / Editar).', margin, ly);
   }
 
   const safeName = (driver.name || 'Conductor').replace(/[^a-zA-Z0-9]/g, '_');

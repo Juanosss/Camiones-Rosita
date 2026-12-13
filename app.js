@@ -35,6 +35,7 @@ const DEFAULT_SETTINGS = {
 
 let currentRole = null;
 let pendingDocs = {};
+let pendingDocsPdf = {}; // copias comprimidas (imágenes) para incrustar en el PDF
 let docsOwnerId = null;
 let state = { drivers: [], trucks: [], flights: [] };
 
@@ -312,16 +313,25 @@ async function dbDelete(store, id) {
   });
 }
 
+let flightsLoaded = false;
+
+// Carga los pasajes solo cuando se necesitan (pestaña Pasajes, importar, etc.)
+// Evita leer 1.000+ documentos en cada inicio de sesión.
+async function loadFlightsIfNeeded(force = false) {
+  if (flightsLoaded && !force) return;
+  const flights = await dbGetAll('flights');
+  state.flights = flights.sort((a, b) => (b.outboundDate || '').localeCompare(a.outboundDate || ''));
+  flightsLoaded = true;
+  if (currentRole === 'admin') renderFlightsTable();
+}
+
 async function refreshData() {
-  const [drivers, trucks, flights] = await Promise.all([
-    dbGetAll('drivers'),
-    dbGetAll('trucks'),
-    dbGetAll('flights'),
-    syncCalendarFromCloud()
-  ]);
+  const tasks = [dbGetAll('drivers'), dbGetAll('trucks'), syncCalendarFromCloud()];
+  if (flightsLoaded) tasks.push(dbGetAll('flights'));
+  const [drivers, trucks, , flights] = await Promise.all(tasks);
   state.drivers = drivers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   state.trucks = trucks.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
-  state.flights = flights.sort((a, b) => (b.outboundDate || '').localeCompare(a.outboundDate || ''));
+  if (flights) state.flights = flights.sort((a, b) => (b.outboundDate || '').localeCompare(a.outboundDate || ''));
   populateSelectors();
   if (currentRole === 'admin') renderAdminAll();
   if (currentRole === 'field') {
@@ -400,6 +410,17 @@ function activateAdminTab(target) {
   ['overview', 'drivers', 'flights', 'trucks'].forEach((t) => {
     document.getElementById(`admin-tab-${t}`).style.display = t === target ? 'block' : 'none';
   });
+  // Carga diferida de pasajes: solo se leen al abrir la pestaña
+  if (target === 'flights') {
+    const tbody = document.querySelector('#flights-table tbody');
+    if (!flightsLoaded && tbody) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--muted);padding:22px;">Cargando pasajes…</td></tr>';
+    }
+    loadFlightsIfNeeded().catch((err) => {
+      console.error(err);
+      if (tbody) tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:var(--red);padding:22px;">No se pudieron cargar los pasajes. Revisa la conexión.</td></tr>';
+    });
+  }
 }
 
 document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
@@ -538,8 +559,16 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
     try {
       pendingDocs[key] = await processDocumentFile(file, key);
       if (isCompressibleImage(file)) {
+        // Copia liviana adicional para que la foto sí aparezca en el PDF
+        try {
+          pendingDocsPdf[key] = await compressImage(file, 950, 0.68);
+        } catch (e) {
+          console.warn('No se pudo crear la copia para PDF:', e);
+          delete pendingDocsPdf[key];
+        }
         preview.innerHTML = `<img src="${pendingDocs[key]}" alt="${key}" />`;
       } else {
+        delete pendingDocsPdf[key];
         // PDF, Word, Excel, etc.: mostrar nombre y tipo
         const ext = (file.name.split('.').pop() || 'archivo').toUpperCase();
         const icon = /pdf/i.test(ext) ? '📄' : /doc/i.test(ext) ? '📝' : /xls|csv/i.test(ext) ? '📊' : '📎';
@@ -558,6 +587,7 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
   removeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     delete pendingDocs[key];
+    delete pendingDocsPdf[key];
     input.value = '';
     removeBtn.style.display = 'none';
     const [emoji, label] = DOC_META[key] || ['📎', key];
@@ -643,6 +673,7 @@ function resetDriverForm() {
   form.reset();
   document.getElementById('drv-id').value = '';
   pendingDocs = {};
+  pendingDocsPdf = {};
   docsOwnerId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
   rutFeedback.textContent = '';
   Object.entries(DOC_META).forEach(([key, [emoji, label]]) => {
@@ -702,6 +733,7 @@ function openDriverForm(drv = null) {
     truckSel.value = drv.truckId || '';
 
     pendingDocs = { ...(drv.docs || {}) };
+    pendingDocsPdf = { ...(drv.docsPdf || {}) };
     Object.entries(pendingDocs).forEach(([key, src]) => {
       const preview = document.getElementById(`preview-${key}`);
       const removeBtn = document.querySelector(`.photo-slot[data-slot="${key}"] .btn-remove-photo`);
@@ -775,6 +807,7 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
     submittedBy: document.getElementById('drv-submitted-by').value.trim(),
     notes: document.getElementById('drv-notes').value.trim(),
     docs: { ...pendingDocs },
+    docsPdf: { ...pendingDocsPdf },
     authStatus: existing ? document.getElementById('drv-auth-status').value : 'pending',
     opStatus,
     statusFrom: needsDates ? document.getElementById('drv-status-from').value : '',
@@ -874,7 +907,7 @@ function renderAdminAll() {
   renderShiftCalendar();
   renderOverviewTable();
   renderDriversList();
-  renderFlightsTable();
+  if (flightsLoaded) renderFlightsTable();
   renderTrucksGrid();
   renderFieldTrucks();
 }
@@ -1682,6 +1715,7 @@ document.getElementById('imp-modal-body').addEventListener('change', (e) => {
 
 document.getElementById('btn-confirm-import-excel').addEventListener('click', async () => {
   if (!pendingImportState) return;
+  await loadFlightsIfNeeded();
   let importedCount = 0;
   let skippedCount = 0;
 
@@ -1793,6 +1827,7 @@ document.getElementById('input-import-excel').addEventListener('change', async (
 
 document.getElementById('form-flight').addEventListener('submit', async (e) => {
   e.preventDefault();
+  await loadFlightsIfNeeded();
   const drvId = document.getElementById('flt-driver').value;
   const drv = state.drivers.find(d => d.id === drvId);
   const existingId = document.getElementById('flt-id').value;
