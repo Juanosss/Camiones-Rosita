@@ -491,26 +491,16 @@
       </section>
     </main>
 
-    <!-- MODAL: DETALLE / EDICIÓN CHOFER -->
-    <div id="modal-driver" class="modal" style="display: none;">
-      <div class="modal-backdrop"></div>
-      <div class="modal-content card">
-        <div class="modal-header">
-          <h3 id="modal-driver-title">Ficha del Chofer</h3>
-          <button class="btn-close" data-close-modal="modal-driver">✕</button>
-        </div>
-        <div id="modal-driver-body" class="modal-body"></div>
-        <div id="modal-driver-footer" class="modal-footer"></div>
-      </div>
-    </div>
-
-    <!-- MODAL: NUEVO CHOFER DESDE ADMIN -->
+    <!-- MODAL: NUEVO / EDITAR CHOFER DESDE ADMIN -->
     <div id="modal-driver-form" class="modal" style="display: none;">
       <div class="modal-backdrop"></div>
       <div class="modal-content card modal-lg">
         <div class="modal-header">
           <h3 id="modal-driver-form-title">Nuevo Chofer</h3>
-          <button class="btn-close" data-close-modal="modal-driver-form">✕</button>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <button type="button" class="btn btn-danger-ghost btn-sm" id="btn-admin-delete-driver" style="display:none;">Eliminar</button>
+            <button class="btn-close" data-close-modal="modal-driver-form">✕</button>
+          </div>
         </div>
         <div id="modal-driver-form-body"></div>
       </div>

@@ -352,12 +352,24 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 
 .toast {
   position: fixed; bottom: 20px; right: 20px;
+  display: flex; align-items: center; gap: 14px; max-width: min(380px, calc(100vw - 40px));
   background: var(--dark); color: #fff;
-  padding: 12px 18px; border-radius: 10px; font-size: 13.5px;
+  padding: 12px 16px 12px 18px; border-radius: 10px; font-size: 13.5px;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.25);
   opacity: 0; transform: translateY(12px); pointer-events: none;
   transition: opacity 0.2s, transform 0.2s; z-index: 100;
 }
 .toast.show { opacity: 1; transform: translateY(0); }
+.toast.has-action { pointer-events: auto; }
+.toast-msg { line-height: 1.35; }
+.toast-undo {
+  flex: none; margin-left: auto; padding: 6px 12px; border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.35); background: rgba(255, 255, 255, 0.08);
+  color: #fff; font-size: 12.5px; font-weight: 600; cursor: pointer;
+  transition: background 0.15s, border-color 0.15s;
+}
+.toast-undo:hover { background: rgba(255, 255, 255, 0.18); border-color: rgba(255, 255, 255, 0.6); }
+.toast-undo:disabled { opacity: 0.6; cursor: default; }
 
 /* Calendario de Turnos T / B */
 .cal-table th, .cal-table td {

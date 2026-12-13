@@ -84,11 +84,42 @@ async function syncCalendarFromCloud() {
   }
 }
 
-function showToast(msg) {
+let toastTimer = null;
+
+function showToast(msg, options = {}) {
   const el = document.getElementById('toast');
-  el.textContent = msg;
+  el.innerHTML = '';
+
+  const text = document.createElement('span');
+  text.className = 'toast-msg';
+  text.textContent = msg;
+  el.appendChild(text);
+
+  if (typeof options.undo === 'function') {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'toast-undo';
+    btn.textContent = options.undoLabel || 'Deshacer';
+    btn.addEventListener('click', async () => {
+      el.classList.remove('show');
+      btn.disabled = true;
+      try {
+        await options.undo();
+      } catch (err) {
+        console.error(err);
+        showToast('No se pudo deshacer el cambio');
+      }
+    });
+    el.appendChild(btn);
+  }
+
+  el.classList.toggle('has-action', typeof options.undo === 'function');
   el.classList.add('show');
-  setTimeout(() => el.classList.remove('show'), 3200);
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(
+    () => el.classList.remove('show'),
+    options.duration || (typeof options.undo === 'function' ? 8000 : 3200)
+  );
 }
 
 function todayISO() {
@@ -339,14 +370,7 @@ document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
   btn.addEventListener('click', () => activateAdminTab(btn.dataset.adminTab));
 });
 
-document.getElementById('btn-admin-new-driver').addEventListener('click', () => {
-  openDriverForm(null);
-  const form = document.getElementById('form-driver');
-  document.getElementById('modal-driver-form-title').textContent = 'Nuevo Chofer';
-  document.getElementById('modal-driver-form-body').appendChild(form);
-  form.style.display = 'block';
-  openModal('modal-driver-form');
-});
+document.getElementById('btn-admin-new-driver').addEventListener('click', () => openAdminDriverForm(null));
 
 document.querySelectorAll('#modal-driver-form [data-close-modal]').forEach((b) => {
   b.addEventListener('click', () => closeDriverForm());
@@ -613,7 +637,17 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
   await dbPut('drivers', driver);
   closeDriverForm();
   await refreshData();
-  showToast(existing ? `Ficha de ${driver.name} actualizada` : `Chofer ${driver.name} guardado y listo para PDF`);
+  showToast(
+    existing ? `Ficha de ${driver.name} actualizada` : `Chofer ${driver.name} guardado y listo para PDF`,
+    {
+      undo: async () => {
+        if (existing) await dbPut('drivers', existing);
+        else await dbDelete('drivers', driver.id);
+        await refreshData();
+        showToast(existing ? 'Cambios revertidos' : 'Alta de chofer deshecha');
+      }
+    }
+  );
 });
 
 document.getElementById('form-quick-maint').addEventListener('submit', async (e) => {
@@ -621,6 +655,7 @@ document.getElementById('form-quick-maint').addEventListener('submit', async (e)
   const id = document.getElementById('qm-truck').value;
   const trk = state.trucks.find(t => t.id === id);
   if (!trk) return;
+  const before = JSON.parse(JSON.stringify(trk));
   trk.maintenances = trk.maintenances || [];
   trk.maintenances.unshift({
     date: document.getElementById('qm-date').value,
@@ -631,7 +666,13 @@ document.getElementById('form-quick-maint').addEventListener('submit', async (e)
   await dbPut('trucks', trk);
   document.getElementById('qm-desc').value = '';
   await refreshData();
-  showToast(`Mantención registrada en ${trk.code}`);
+  showToast(`Mantención registrada en ${trk.code}`, {
+    undo: async () => {
+      await dbPut('trucks', before);
+      await refreshData();
+      showToast('Mantención eliminada');
+    }
+  });
 });
 
 // ---------- Renderizado Panel Administrador ----------
@@ -1005,116 +1046,42 @@ document.getElementById('drivers-list').addEventListener('click', async (e) => {
     window.location.href = `mailto:${to}?subject=${sub}&body=${body}`;
     showToast('Abriendo correo. Adjunta el PDF descargado.');
   } else if (act === 'view') {
-    openDriverModal(drv);
+    openAdminDriverForm(drv);
   }
 });
 
-function openDriverModal(drv) {
-  document.getElementById('modal-driver-title').textContent = `${drv.name} (${drv.rut})`;
-  const photos = Object.entries(DOC_META)
-    .filter(([k]) => drv.docs && drv.docs[k])
-    .map(([k, [, lbl]]) => `<div class="detail-photo-box"><img src="${drv.docs[k]}" /><span>${lbl}</span></div>`)
-    .join('');
+// Abre la ficha completa del chofer en el modal del admin (mismas opciones que terreno)
+function openAdminDriverForm(drv = null) {
+  openDriverForm(drv);
+  const form = document.getElementById('form-driver');
+  document.getElementById('modal-driver-form-title').textContent = drv ? `Editar Chofer — ${drv.name}` : 'Nuevo Chofer';
+  document.getElementById('modal-driver-form-body').appendChild(form);
+  form.style.display = 'block';
 
-  document.getElementById('modal-driver-body').innerHTML = `
-    <div class="grid-3">
-      <div class="field">
-        <label>Estado Autorización</label>
-        <select id="md-auth">
-          <option value="pending" ${drv.authStatus === 'pending' ? 'selected' : ''}>Pendiente envío</option>
-          <option value="sent" ${drv.authStatus === 'sent' ? 'selected' : ''}>Enviado a autorizar</option>
-          <option value="authorized" ${drv.authStatus === 'authorized' ? 'selected' : ''}>Autorizado</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Estado Operativo</label>
-        <select id="md-op">
-          <option value="working" ${drv.opStatus === 'working' ? 'selected' : ''}>Trabajando (En faena)</option>
-          <option value="off" ${drv.opStatus === 'off' ? 'selected' : ''}>De bajada (Descanso)</option>
-          <option value="permit" ${drv.opStatus === 'permit' ? 'selected' : ''}>Permiso</option>
-          <option value="medical" ${drv.opStatus === 'medical' ? 'selected' : ''}>Licencia médica</option>
-          <option value="inactive" ${drv.opStatus === 'inactive' ? 'selected' : ''}>Inactivo</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Grupo / Turno</label>
-        <select id="md-group">
-          <option value="Grupo 1" ${drv.group === 'Grupo 1' ? 'selected' : ''}>Grupo 1 (Chañaral)</option>
-          <option value="Grupo 2" ${drv.group === 'Grupo 2' ? 'selected' : ''}>Grupo 2 (Chañaral)</option>
-          <option value="Grupo 3" ${drv.group === 'Grupo 3' ? 'selected' : ''}>Grupo 3 (Chañaral)</option>
-          <option value="Tocopilla" ${drv.group === 'Tocopilla' ? 'selected' : ''}>Tocopilla (Antofagasta)</option>
-        </select>
-      </div>
-      <div class="field">
-        <label>Camión Asignado</label>
-        <select id="md-truck">
-          <option value="">Sin asignar</option>
-          ${state.trucks.map(t => `<option value="${t.id}" ${drv.truckId === t.id ? 'selected' : ''}>${escapeHtml(t.code)} (${escapeHtml(t.plate)})</option>`).join('')}
-        </select>
-      </div>
-      <div class="field">
-        <label>Venc. Contrato (Anexo)</label>
-        <input type="date" id="md-contract-end" value="${drv.contractEnd || ''}" />
-      </div>
-      <div class="field">
-        <label>Venc. Licencia</label>
-        <input type="date" id="md-license-exp" value="${drv.licenseExpiry || ''}" />
-      </div>
-    </div>
-    <div class="grid-2" id="md-status-dates" style="display: none; margin-top: 12px;">
-      <div class="field">
-        <label>Permiso / Licencia desde</label>
-        <input type="date" id="md-status-from" value="${drv.statusFrom || ''}" />
-      </div>
-      <div class="field">
-        <label>Permiso / Licencia hasta</label>
-        <input type="date" id="md-status-to" value="${drv.statusTo || ''}" />
-      </div>
-    </div>
-    <div class="detail-photos">${photos || '<p style="color:var(--muted)">Sin documentos adjuntos aún.</p>'}</div>
-  `;
-
-  const mdOpSelect = document.getElementById('md-op');
-  const mdStatusDates = document.getElementById('md-status-dates');
-  const toggleMdStatusDates = () => {
-    mdStatusDates.style.display = (mdOpSelect.value === 'permit' || mdOpSelect.value === 'medical') ? 'grid' : 'none';
-  };
-  mdOpSelect.addEventListener('change', toggleMdStatusDates);
-  toggleMdStatusDates();
-
-  const footer = document.getElementById('modal-driver-footer');
-  footer.innerHTML = '';
-  const btnDel = document.createElement('button');
-  btnDel.className = 'btn btn-danger-ghost';
-  btnDel.textContent = 'Eliminar';
-  btnDel.onclick = async () => {
-    if (confirm('¿Eliminar este chofer?')) {
+  const delBtn = document.getElementById('btn-admin-delete-driver');
+  if (drv) {
+    delBtn.style.display = 'inline-flex';
+    delBtn.onclick = async () => {
+      if (!confirm(`¿Eliminar a ${drv.name}?`)) return;
       await dbDelete('drivers', drv.id);
-      closeModal('modal-driver');
+      closeDriverForm();
       await refreshData();
-    }
-  };
-  const btnSave = document.createElement('button');
-  btnSave.className = 'btn btn-primary';
-  btnSave.textContent = 'Guardar Cambios';
-  btnSave.onclick = async () => {
-    drv.authStatus = document.getElementById('md-auth').value;
-    drv.opStatus = document.getElementById('md-op').value;
-    const needsDates = drv.opStatus === 'permit' || drv.opStatus === 'medical';
-    drv.statusFrom = needsDates ? document.getElementById('md-status-from').value : '';
-    drv.statusTo = needsDates ? document.getElementById('md-status-to').value : '';
-    drv.group = document.getElementById('md-group').value;
-    drv.truckId = document.getElementById('md-truck').value;
-    drv.contractEnd = document.getElementById('md-contract-end').value;
-    drv.licenseExpiry = document.getElementById('md-license-exp').value;
-    await dbPut('drivers', drv);
-    closeModal('modal-driver');
-    await refreshData();
-    showToast('Ficha actualizada');
-  };
-  footer.append(btnDel, btnSave);
-  openModal('modal-driver');
+      showToast(`Chofer ${drv.name} eliminado`, {
+        undo: async () => {
+          await dbPut('drivers', drv);
+          await refreshData();
+          showToast(`Chofer ${drv.name} restaurado`);
+        }
+      });
+    };
+  } else {
+    delBtn.style.display = 'none';
+    delBtn.onclick = null;
+  }
+
+  openModal('modal-driver-form');
 }
+
 
 // ---------- Tab Pasajes Aéreos + Importador Excel ----------
 function getFilteredFlights() {
@@ -1663,7 +1630,7 @@ document.getElementById('form-flight').addEventListener('submit', async (e) => {
   const drv = state.drivers.find(d => d.id === drvId);
   const existingId = document.getElementById('flt-id').value;
   const existing = existingId ? state.flights.find(f => f.id === existingId) : null;
-  await dbPut('flights', {
+  const savedFlight = {
     ...(existing || {}),
     id: existingId || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
     driverId: drvId,
@@ -1675,12 +1642,20 @@ document.getElementById('form-flight').addEventListener('submit', async (e) => {
     outboundTime: document.getElementById('flt-out-time').value,
     returnDate: document.getElementById('flt-ret-date').value,
     returnTime: document.getElementById('flt-ret-time').value
-  });
+  };
+  await dbPut('flights', savedFlight);
   e.target.reset();
   document.getElementById('flt-id').value = '';
   closeModal('modal-flight');
   await refreshData();
-  showToast(existingId ? 'Pasaje actualizado' : 'Pasaje guardado');
+  showToast(existing ? 'Pasaje actualizado' : 'Pasaje guardado', {
+    undo: async () => {
+      if (existing) await dbPut('flights', existing);
+      else await dbDelete('flights', savedFlight.id);
+      await refreshData();
+      showToast(existing ? 'Cambios del pasaje revertidos' : 'Pasaje deshecho');
+    }
+  });
 });
 
 document.querySelector('#flights-table tbody').addEventListener('click', async (e) => {
@@ -1692,8 +1667,18 @@ document.querySelector('#flights-table tbody').addEventListener('click', async (
   }
   const btn = e.target.closest('[data-del-flight]');
   if (!btn) return;
-  await dbDelete('flights', btn.dataset.delFlight);
+  const flight = state.flights.find(f => f.id === btn.dataset.delFlight);
+  if (!flight) return;
+  if (!confirm(`¿Eliminar el pasaje ${flight.reservationCode || ''} de ${flight.driverName || 'este chofer'}?`)) return;
+  await dbDelete('flights', flight.id);
   await refreshData();
+  showToast(`Pasaje ${flight.reservationCode || ''} eliminado`.replace(/\s+/g, ' ').trim(), {
+    undo: async () => {
+      await dbPut('flights', flight);
+      await refreshData();
+      showToast('Pasaje restaurado');
+    }
+  });
 });
 
 // ---------- Tab Camiones (Operatividad y Mantenciones) ----------
