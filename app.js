@@ -350,7 +350,7 @@ document.querySelectorAll('[data-field-tab]').forEach((btn) => {
     document.querySelectorAll('[data-field-tab]').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     const target = btn.dataset.fieldTab;
-    ['new-driver', 'truck-maint'].forEach((t) => {
+    ['new-driver', 'trucks', 'truck-maint'].forEach((t) => {
       document.getElementById(`field-tab-${t}`).style.display = t === target ? 'block' : 'none';
     });
   });
@@ -710,6 +710,7 @@ function renderAdminAll() {
   renderDriversList();
   renderFlightsTable();
   renderTrucksGrid();
+  renderFieldTrucks();
 }
 
 function renderAlertsAndGroups() {
@@ -1682,48 +1683,65 @@ document.querySelector('#flights-table tbody').addEventListener('click', async (
 });
 
 // ---------- Tab Camiones (Operatividad y Mantenciones) ----------
-function renderTrucksGrid() {
-  const q = document.getElementById('filter-truck-search').value.trim().toLowerCase();
-  const list = state.trucks.filter(t => !q || `${t.code} ${t.plate}`.toLowerCase().includes(q));
-  const grid = document.getElementById('trucks-list');
+function truckCardHtml(t) {
+  const lastM = t.maintenances && t.maintenances[0];
+  const nextDate = lastM ? addMonthsISO(lastM.date, 2) : '';
+  return `
+    <div class="truck-card">
+      <div class="truck-head">
+        <div>
+          <div class="truck-code">${escapeHtml(t.code)}</div>
+          <div class="truck-plate">${escapeHtml(t.plate)} · ${escapeHtml(t.type || 'Camión')}</div>
+        </div>
+        <button class="btn btn-outline btn-sm" data-trk-edit="${t.id}">Editar</button>
+      </div>
+      <div class="op-grid">
+        <div class="op-item"><span>SOAP</span>${expiryBadge(t.soapExpiry)}</div>
+        <div class="op-item"><span>Perm. Circ.</span>${expiryBadge(t.permitExpiry)}</div>
+        <div class="op-item"><span>Rev. Técnica</span>${expiryBadge(t.rtExpiry)}</div>
+      </div>
+      <div class="maint-box">
+        <div><strong>Última mantención:</strong> ${lastM ? `${formatDateCL(lastM.date)} — ${escapeHtml(lastM.description)}` : 'Sin registros'}</div>
+        <div style="margin-top:6px;"><strong>Próxima (+2 meses):</strong> ${nextDate ? expiryBadge(nextDate) : '—'}</div>
+      </div>
+      <div style="display:flex;justify-content:flex-end;gap:8px;">
+        <button class="btn btn-primary btn-sm" data-trk-maint="${t.id}">🔧 Ver / Agregar Mantención</button>
+      </div>
+    </div>
+  `;
+}
 
+function renderTrucksInto(gridId, query) {
+  const grid = document.getElementById(gridId);
+  if (!grid) return;
+  const q = (query || '').trim().toLowerCase();
+  const list = state.trucks.filter(t => !q || `${t.code} ${t.plate}`.toLowerCase().includes(q));
   if (!list.length) {
     grid.innerHTML = `<div class="card" style="padding:32px;text-align:center;color:var(--muted)">No hay camiones registrados.</div>`;
     return;
   }
+  grid.innerHTML = list.map(truckCardHtml).join('');
+}
 
-  grid.innerHTML = list.map((t) => {
-    const lastM = t.maintenances && t.maintenances[0];
-    const nextDate = lastM ? addMonthsISO(lastM.date, 2) : '';
-    return `
-      <div class="truck-card">
-        <div class="truck-head">
-          <div>
-            <div class="truck-code">${escapeHtml(t.code)}</div>
-            <div class="truck-plate">${escapeHtml(t.plate)} · ${escapeHtml(t.type || 'Camión')}</div>
-          </div>
-          <button class="btn btn-outline btn-sm" data-trk-edit="${t.id}">Editar</button>
-        </div>
-        <div class="op-grid">
-          <div class="op-item"><span>SOAP</span>${expiryBadge(t.soapExpiry)}</div>
-          <div class="op-item"><span>Perm. Circ.</span>${expiryBadge(t.permitExpiry)}</div>
-          <div class="op-item"><span>Rev. Técnica</span>${expiryBadge(t.rtExpiry)}</div>
-        </div>
-        <div class="maint-box">
-          <div><strong>Última mantención:</strong> ${lastM ? `${formatDateCL(lastM.date)} — ${escapeHtml(lastM.description)}` : 'Sin registros'}</div>
-          <div style="margin-top:6px;"><strong>Próxima (+2 meses):</strong> ${nextDate ? expiryBadge(nextDate) : '—'}</div>
-        </div>
-        <div style="display:flex;justify-content:flex-end;gap:8px;">
-          <button class="btn btn-primary btn-sm" data-trk-maint="${t.id}">🔧 Ver / Agregar Mantención</button>
-        </div>
-      </div>
-    `;
-  }).join('');
+function renderTrucksGrid() {
+  renderTrucksInto('trucks-list', document.getElementById('filter-truck-search').value);
+}
+
+function renderFieldTrucks() {
+  const search = document.getElementById('field-truck-search');
+  if (!search) return;
+  renderTrucksInto('field-trucks-list', search.value);
 }
 
 document.getElementById('filter-truck-search').addEventListener('input', renderTrucksGrid);
+document.getElementById('field-truck-search').addEventListener('input', renderFieldTrucks);
 document.getElementById('btn-export-trucks-pdf').addEventListener('click', () => generateTrucksPDF(state.trucks));
 document.getElementById('btn-add-truck').addEventListener('click', () => {
+  document.getElementById('form-truck').reset();
+  document.getElementById('trk-id').value = '';
+  openModal('modal-truck');
+});
+document.getElementById('btn-field-add-truck').addEventListener('click', () => {
   document.getElementById('form-truck').reset();
   document.getElementById('trk-id').value = '';
   openModal('modal-truck');
@@ -1733,7 +1751,7 @@ document.getElementById('form-truck').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = document.getElementById('trk-id').value || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
   const existing = state.trucks.find(t => t.id === id);
-  await dbPut('trucks', {
+  const trk = {
     id,
     code: document.getElementById('trk-code').value.trim().toUpperCase(),
     plate: document.getElementById('trk-plate').value.trim().toUpperCase(),
@@ -1742,13 +1760,21 @@ document.getElementById('form-truck').addEventListener('submit', async (e) => {
     permitExpiry: document.getElementById('trk-permit').value,
     rtExpiry: document.getElementById('trk-rt').value,
     maintenances: existing ? existing.maintenances : []
-  });
+  };
+  await dbPut('trucks', trk);
   closeModal('modal-truck');
   await refreshData();
-  showToast('Camión guardado');
+  showToast(`Camión ${trk.code} guardado`, {
+    undo: async () => {
+      if (existing) await dbPut('trucks', existing);
+      else await dbDelete('trucks', trk.id);
+      await refreshData();
+      showToast(existing ? 'Cambios del camión revertidos' : 'Alta de camión deshecha');
+    }
+  });
 });
 
-document.getElementById('trucks-list').addEventListener('click', (e) => {
+function handleTruckGridClick(e) {
   const editBtn = e.target.closest('[data-trk-edit]');
   const maintBtn = e.target.closest('[data-trk-maint]');
   if (editBtn) {
@@ -1766,7 +1792,10 @@ document.getElementById('trucks-list').addEventListener('click', (e) => {
     const t = state.trucks.find(x => x.id === maintBtn.dataset.trkMaint);
     if (t) openMaintModal(t);
   }
-});
+}
+
+document.getElementById('trucks-list').addEventListener('click', handleTruckGridClick);
+document.getElementById('field-trucks-list').addEventListener('click', handleTruckGridClick);
 
 function openMaintModal(truck) {
   document.getElementById('modal-maint-title').textContent = `Mantenciones — ${truck.code} (${truck.plate})`;

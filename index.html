@@ -66,6 +66,7 @@
     <main id="view-field" class="container" style="display: none;">
       <div class="tabs-bar">
         <button class="tab-btn active" data-field-tab="new-driver">👥 Choferes / Nuevo Ingreso</button>
+        <button class="tab-btn" data-field-tab="trucks">🚛 Camiones</button>
         <button class="tab-btn" data-field-tab="truck-maint">🔧 Registrar Mantención</button>
       </div>
 
@@ -271,7 +272,26 @@
         </form>
       </section>
 
-      <!-- Tab Terreno 2: Registrar Mantención -->
+      <!-- Tab Terreno 3: Camiones (ver, agregar y editar) -->
+      <section id="field-tab-trucks" style="display: none;">
+        <div class="page-head">
+          <div>
+            <h2>Camiones</h2>
+            <p>Revisa la flota, sus vencimientos y mantenciones, o agrega un camión nuevo.</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-field-add-truck">+ Agregar Camión</button>
+        </div>
+
+        <div class="card filter-bar">
+          <div class="filter-group">
+            <input type="text" id="field-truck-search" placeholder="Buscar por sigla (CM-110) o patente..." />
+          </div>
+        </div>
+
+        <div id="field-trucks-list" class="trucks-grid"></div>
+      </section>
+
+      <!-- Tab Terreno 4: Registrar Mantención -->
       <section id="field-tab-truck-maint" style="display: none;">
         <div class="page-head">
           <div>
