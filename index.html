@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Camiones Rosita — Gestión de Flota, Turnos 14x7 y Autorizaciones</title>
+  <link rel="stylesheet" href="styles.css" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore-compat.js"></script>
+</head>
+<body>
+  <div id="app">
+    <header class="topbar">
+      <div class="topbar-brand">
+        <div class="brand-icon">🚛</div>
+        <div>
+          <h1>Camiones Rosita</h1>
+          <span class="brand-sub">Chañaral (Copiapó) · Tocopilla (Antofagasta) · Turnos 14x7</span>
+        </div>
+      </div>
+      <div class="topbar-actions" id="topbar-actions" style="display: none;">
+        <span class="role-badge" id="role-badge"></span>
+        <button class="btn btn-ghost btn-sm" id="btn-logout">Cambiar acceso</button>
+      </div>
+    </header>
+
+    <!-- PANTALLA DE ACCESO -->
+    <main id="view-login" class="container login-container">
+      <div class="login-header">
+        <h2>Selecciona tu acceso</h2>
+        <p>Sistema centralizado para Chañaral (Grupos 1, 2 y 3) y Tocopilla: choferes, calendario T/B, pasajes y mantenciones.</p>
+      </div>
+
+      <div class="role-cards">
+        <div class="role-card">
+          <div class="role-icon role-icon-field">📋</div>
+          <h3>Acceso Encargados (Terreno)</h3>
+          <p>Para ti, tu hermano o tu primo: ingresar chofer nuevo con su carpeta de documentos, reportar permisos/licencias médicas o registrar mantenciones.</p>
+          <form id="form-login-field" class="login-form">
+            <label for="pin-field">Clave de acceso</label>
+            <div class="input-row">
+              <input type="password" id="pin-field" placeholder="Clave (demo: 1234)" required />
+              <button type="submit" class="btn btn-primary">Entrar</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="role-card">
+          <div class="role-icon role-icon-admin">🗂️</div>
+          <h3>Acceso Administrador</h3>
+          <p>Panel completo: resumen de grupos, calendario T/B, descarga de PDF de autorización, importación de Excel de pasajes y operatividad de camiones.</p>
+          <form id="form-login-admin" class="login-form">
+            <label for="pin-admin">Clave de administrador</label>
+            <div class="input-row">
+              <input type="password" id="pin-admin" placeholder="Clave (demo: 9999)" required />
+              <button type="submit" class="btn btn-dark">Entrar</button>
+            </div>
+          </form>
+        </div>
+      </div>
+
+      <div class="sync-banner">
+        <span class="dot dot-local"></span>
+        <span>Modo local activo en este navegador. Puedes importar tu archivo <strong>PASAJES AVION.xlsx</strong> directo en la pestaña <strong>Pasajes</strong> o cargar datos de prueba en Administrador.</span>
+      </div>
+    </main>
+
+    <!-- VISTA 1: ACCESO ENCARGADOS (TERRENO) -->
+    <main id="view-field" class="container" style="display: none;">
+      <div class="tabs-bar">
+        <button class="tab-btn active" data-field-tab="new-driver">➕ Nuevo Ingreso Chofer</button>
+        <button class="tab-btn" data-field-tab="driver-status">🔄 Permiso / Licencia Médica</button>
+        <button class="tab-btn" data-field-tab="truck-maint">🔧 Registrar Mantención</button>
+      </div>
+
+      <!-- Tab Terreno 1: Nuevo Chofer -->
+      <section id="field-tab-new-driver">
+        <div class="page-head">
+          <div>
+            <h2>Ingreso de Nuevo Conductor</h2>
+            <p>Sube los datos y fotos de los documentos para dejar la carpeta lista para autorización y PDF.</p>
+          </div>
+        </div>
+
+        <form id="form-driver" class="card form-card">
+          <div class="form-section">
+            <h3>1. Datos Personales y Asignación</h3>
+            <div class="grid-3">
+              <div class="field">
+                <label for="drv-name">Nombre completo *</label>
+                <input type="text" id="drv-name" placeholder="Ej: Carlos Muñoz Soto" required />
+              </div>
+              <div class="field">
+                <label for="drv-rut">RUT *</label>
+                <input type="text" id="drv-rut" placeholder="Ej: 15.234.567-8" maxlength="12" required />
+                <small class="field-hint" id="rut-feedback"></small>
+              </div>
+              <div class="field">
+                <label for="drv-phone">Teléfono</label>
+                <input type="tel" id="drv-phone" placeholder="+56 9 1234 5678" />
+              </div>
+              <div class="field">
+                <label for="drv-group">Grupo / Turno asignado *</label>
+                <select id="drv-group" required>
+                  <option value="Grupo 1">Grupo 1 (Chañaral)</option>
+                  <option value="Grupo 2">Grupo 2 (Chañaral)</option>
+                  <option value="Grupo 3">Grupo 3 (Chañaral)</option>
+                  <option value="Tocopilla">Tocopilla (Antofagasta)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="drv-truck">Camión asignado (Sigla / Patente)</label>
+                <select id="drv-truck">
+                  <option value="">Sin asignar / Por definir</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="drv-faena">Faena / Mandante *</label>
+                <input type="text" id="drv-faena" placeholder="Ej: Chañaral / Tocopilla" value="Chañaral" required />
+              </div>
+            </div>
+          </div>
+
+          <div class="form-section">
+            <h3>2. Vigencias (Licencia y Contrato)</h3>
+            <div class="grid-3">
+              <div class="field">
+                <label for="drv-license-exp">Vencimiento Licencia Conducir</label>
+                <input type="date" id="drv-license-exp" />
+              </div>
+              <div class="field">
+                <label for="drv-contract-start">Inicio de Contrato</label>
+                <input type="date" id="drv-contract-start" />
+              </div>
+              <div class="field">
+                <label for="drv-contract-end">Término de Contrato (para aviso de anexo)</label>
+                <input type="date" id="drv-contract-end" />
+              </div>
+              <div class="field">
+                <label for="drv-psycho-exp">Vencimiento Psicosensotécnico</label>
+                <input type="date" id="drv-psycho-exp" />
+              </div>
+              <div class="field">
+                <label for="drv-submitted-by">Ingresado por (Encargado)</label>
+                <input type="text" id="drv-submitted-by" placeholder="Ej: Hermano / Primo / Yo" />
+              </div>
+            </div>
+            <div class="field" style="margin-top: 12px;">
+              <label for="drv-notes">Observaciones</label>
+              <textarea id="drv-notes" rows="2" placeholder="Notas adicionales..."></textarea>
+            </div>
+          </div>
+
+          <div class="form-section">
+            <h3>3. Carpeta de Documentación (Fotos / Imágenes)</h3>
+            <p class="section-desc">Sube fotos claras de cada documento. Puedes guardar aunque falte alguno y completarlo después.</p>
+            <div class="photo-grid-6">
+              <div class="photo-slot" data-slot="idFront">
+                <input type="file" id="photo-idFront" accept="image/*" hidden />
+                <div class="photo-placeholder" id="preview-idFront">
+                  <span class="photo-emoji">🪪</span>
+                  <strong>Cédula (Frente)</strong>
+                  <span>Subir imagen</span>
+                </div>
+                <button type="button" class="btn-remove-photo" data-remove="idFront" style="display:none;">✕</button>
+              </div>
+              <div class="photo-slot" data-slot="idBack">
+                <input type="file" id="photo-idBack" accept="image/*" hidden />
+                <div class="photo-placeholder" id="preview-idBack">
+                  <span class="photo-emoji">🪪</span>
+                  <strong>Cédula (Reverso)</strong>
+                  <span>Subir imagen</span>
+                </div>
+                <button type="button" class="btn-remove-photo" data-remove="idBack" style="display:none;">✕</button>
+              </div>
+              <div class="photo-slot" data-slot="license">
+                <input type="file" id="photo-license" accept="image/*" hidden />
+                <div class="photo-placeholder" id="preview-license">
+                  <span class="photo-emoji">🚗</span>
+                  <strong>Licencia Conducir</strong>
+                  <span>Subir imagen</span>
+                </div>
+                <button type="button" class="btn-remove-photo" data-remove="license" style="display:none;">✕</button>
+              </div>
+              <div class="photo-slot" data-slot="background">
+                <input type="file" id="photo-background" accept="image/*" hidden />
+                <div class="photo-placeholder" id="preview-background">
+                  <span class="photo-emoji">📄</span>
+                  <strong>Cert. Antecedentes</strong>
+                  <span>Subir imagen</span>
+                </div>
+                <button type="button" class="btn-remove-photo" data-remove="background" style="display:none;">✕</button>
+              </div>
+              <div class="photo-slot" data-slot="drivingRecord">
+                <input type="file" id="photo-drivingRecord" accept="image/*" hidden />
+                <div class="photo-placeholder" id="preview-drivingRecord">
+                  <span class="photo-emoji">📑</span>
+                  <strong>Hoja de Vida Conductor</strong>
+                  <span>Subir imagen</span>
+                </div>
+                <button type="button" class="btn-remove-photo" data-remove="drivingRecord" style="display:none;">✕</button>
+              </div>
+              <div class="photo-slot" data-slot="cv">
+                <input type="file" id="photo-cv" accept="image/*" hidden />
+                <div class="photo-placeholder" id="preview-cv">
+                  <span class="photo-emoji">📝</span>
+                  <strong>Currículum</strong>
+                  <span>Subir imagen</span>
+                </div>
+                <button type="button" class="btn-remove-photo" data-remove="cv" style="display:none;">✕</button>
+              </div>
+              <div class="photo-slot" data-slot="psycho">
+                <input type="file" id="photo-psycho" accept="image/*" hidden />
+                <div class="photo-placeholder" id="preview-psycho">
+                  <span class="photo-emoji">🩺</span>
+                  <strong>Psicosensotécnico</strong>
+                  <span>Subir imagen</span>
+                </div>
+                <button type="button" class="btn-remove-photo" data-remove="psycho" style="display:none;">✕</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="form-footer">
+            <button type="submit" class="btn btn-primary btn-lg">Guardar Ingreso para Autorización</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Tab Terreno 2: Reportar Permiso / Licencia Médica -->
+      <section id="field-tab-driver-status" style="display: none;">
+        <div class="page-head">
+          <div>
+            <h2>Actualizar Estado de Chofer</h2>
+            <p>Marca rápidamente si un chofer pidió permiso, está con licencia médica, de bajada o trabajando.</p>
+          </div>
+        </div>
+        <form id="form-quick-status" class="card form-card">
+          <div class="grid-2">
+            <div class="field">
+              <label for="qs-driver">Seleccionar Chofer *</label>
+              <select id="qs-driver" required></select>
+            </div>
+            <div class="field">
+              <label for="qs-status">Nuevo Estado *</label>
+              <select id="qs-status" required>
+                <option value="working">Trabajando (En faena)</option>
+                <option value="off">De bajada (Descanso)</option>
+                <option value="permit">Permiso (Personal / Familiar)</option>
+                <option value="medical">Licencia médica</option>
+                <option value="inactive">Inactivo (Fin de ciclo / Otra faena)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field" style="margin-top: 12px;">
+            <label for="qs-note">Motivo / Detalle (opcional)</label>
+            <input type="text" id="qs-note" placeholder="Ej: Permiso por fallecimiento de familiar, vuelve el lunes" />
+          </div>
+          <div class="form-footer">
+            <button type="submit" class="btn btn-primary">Actualizar Estado</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Tab Terreno 3: Registrar Mantención -->
+      <section id="field-tab-truck-maint" style="display: none;">
+        <div class="page-head">
+          <div>
+            <h2>Registrar Mantención de Camión</h2>
+            <p>Anota la fecha exacta y qué se le hizo al camión. La próxima mantención se calcula a los 2 meses.</p>
+          </div>
+        </div>
+        <form id="form-quick-maint" class="card form-card">
+          <div class="grid-2">
+            <div class="field">
+              <label for="qm-truck">Camión (Sigla / Patente) *</label>
+              <select id="qm-truck" required></select>
+            </div>
+            <div class="field">
+              <label for="qm-date">Fecha de mantención *</label>
+              <input type="date" id="qm-date" required />
+            </div>
+          </div>
+          <div class="field" style="margin-top: 12px;">
+            <label for="qm-desc">¿Qué mantención se le hizo? *</label>
+            <textarea id="qm-desc" rows="2" placeholder="Ej: Cambio de aceite, filtros de aire y revisión de frenos" required></textarea>
+          </div>
+          <div class="grid-2" style="margin-top: 12px;">
+            <div class="field">
+              <label for="qm-by">Registrado por</label>
+              <input type="text" id="qm-by" placeholder="Ej: Hermano" />
+            </div>
+          </div>
+          <div class="form-footer">
+            <button type="submit" class="btn btn-primary">Guardar Mantención</button>
+          </div>
+        </form>
+      </section>
+    </main>
+
+    <!-- VISTA 2: ACCESO ADMINISTRADOR -->
+    <main id="view-admin" class="container" style="display: none;">
+      <div class="page-head">
+        <div>
+          <h2>Panel de Control — Camiones Rosita</h2>
+          <p>Chañaral (Copiapó) y Tocopilla (Antofagasta): turnos T/B, ingresos con PDF, pasajes y camiones.</p>
+        </div>
+        <div class="admin-head-actions">
+          <button class="btn btn-outline btn-sm" id="btn-seed-demo">✨ Cargar datos de prueba</button>
+          <button class="btn btn-outline btn-sm" id="btn-open-settings">⚙️ Configuración</button>
+        </div>
+      </div>
+
+      <!-- Pestañas principales Admin -->
+      <div class="tabs-bar">
+        <button class="tab-btn active" data-admin-tab="overview">📊 Resumen y Turnos T/B</button>
+        <button class="tab-btn" data-admin-tab="drivers">🪪 Choferes e Ingresos (PDF)</button>
+        <button class="tab-btn" data-admin-tab="flights">✈️ Pasajes (CPO y ANF)</button>
+        <button class="tab-btn" data-admin-tab="trucks">🚛 Camiones y Mantención</button>
+      </div>
+
+      <!-- ADMIN TAB 1: RESUMEN Y TURNOS -->
+      <section id="admin-tab-overview">
+        <div id="alerts-box" class="alerts-box" style="display: none;"></div>
+
+        <div class="groups-grid" id="groups-summary-grid"></div>
+
+        <!-- Calendario de Turnos (T = Trabajo, B = Bajada) -->
+        <div class="card" style="padding: 18px; margin-top: 20px;">
+          <div class="section-header-row">
+            <div>
+              <h3>Calendario de Turnos (T = Trabajo · B = Bajada)</h3>
+              <p style="font-size:12.5px;color:var(--muted);">Chañaral (Grupos 1, 2 y 3 en ciclo 14x7) y Tocopilla. Haz clic en cualquier día para cambiar T/B.</p>
+            </div>
+            <div class="filter-inline">
+              <input type="month" id="cal-month" style="width:auto;" />
+              <button class="btn btn-outline btn-sm" id="btn-gen-14x7">⚡ Generar ciclo 14x7</button>
+            </div>
+          </div>
+          <div class="table-wrap" id="shift-calendar-wrap"></div>
+        </div>
+
+        <div class="card" style="padding: 18px; margin-top: 20px;">
+          <div class="section-header-row">
+            <h3>Nómina Rápida por Grupo</h3>
+            <div class="filter-inline">
+              <select id="overview-group-filter">
+                <option value="all">Todos los grupos</option>
+                <option value="Grupo 1">Grupo 1 (Chañaral)</option>
+                <option value="Grupo 2">Grupo 2 (Chañaral)</option>
+                <option value="Grupo 3">Grupo 3 (Chañaral)</option>
+                <option value="Tocopilla">Tocopilla (Antofagasta)</option>
+              </select>
+              <select id="overview-status-filter">
+                <option value="active_only">Solo activos (sin inactivos)</option>
+                <option value="all">Incluir inactivos</option>
+              </select>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table" id="overview-table">
+              <thead>
+                <tr>
+                  <th>Grupo</th>
+                  <th>Chofer</th>
+                  <th>Camión</th>
+                  <th>Estado Operativo</th>
+                  <th>Autorización</th>
+                  <th>Vencimientos</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ADMIN TAB 2: CHOFERES E INGRESOS (PDF) -->
+      <section id="admin-tab-drivers" style="display: none;">
+        <div class="card filter-bar">
+          <div class="filter-group">
+            <input type="text" id="filter-drv-search" placeholder="Buscar por nombre, RUT o camión..." />
+          </div>
+          <div class="filter-group">
+            <select id="filter-drv-group">
+              <option value="all">Todos los grupos</option>
+              <option value="Grupo 1">Grupo 1 (Chañaral)</option>
+              <option value="Grupo 2">Grupo 2 (Chañaral)</option>
+              <option value="Grupo 3">Grupo 3 (Chañaral)</option>
+              <option value="Tocopilla">Tocopilla (Antofagasta)</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <select id="filter-drv-auth">
+              <option value="all">Toda autorización</option>
+              <option value="pending">Pendiente de envío</option>
+              <option value="sent">Enviado a autorización</option>
+              <option value="authorized">Autorizado</option>
+            </select>
+          </div>
+          <button class="btn btn-primary btn-sm" id="btn-admin-new-driver">+ Nuevo Chofer</button>
+        </div>
+
+        <div id="drivers-list" class="submissions-list"></div>
+      </section>
+
+      <!-- ADMIN TAB 3: PASAJES AÉREOS -->
+      <section id="admin-tab-flights" style="display: none;">
+        <div class="card filter-bar">
+          <div class="filter-group">
+            <select id="filter-flight-group">
+              <option value="all">Todos (Chañaral y Tocopilla)</option>
+              <option value="Grupo 1">Grupo 1 (Chañaral · SCL ↔ CPO)</option>
+              <option value="Grupo 2">Grupo 2 (Chañaral · SCL ↔ CPO)</option>
+              <option value="Grupo 3">Grupo 3 (Chañaral · SCL ↔ CPO)</option>
+              <option value="Tocopilla">Tocopilla (Antofagasta · SCL ↔ ANF)</option>
+            </select>
+          </div>
+          <div class="filter-group">
+            <input type="text" id="filter-flight-search" placeholder="Buscar chofer o N° reserva..." />
+          </div>
+          <input type="file" id="input-import-excel" accept=".xlsx,.xls,.csv" hidden />
+          <button class="btn btn-outline btn-sm" id="btn-import-excel">📥 Importar Excel (.xlsx)</button>
+          <button class="btn btn-outline btn-sm" id="btn-export-flights-pdf">📄 Descargar Nómina PDF</button>
+          <button class="btn btn-primary btn-sm" id="btn-add-flight">+ Agregar Pasaje</button>
+        </div>
+
+        <div class="card" style="padding: 16px;">
+          <div class="table-wrap">
+            <table class="data-table" id="flights-table">
+              <thead>
+                <tr>
+                  <th>Grupo / Ruta</th>
+                  <th>Chofer</th>
+                  <th>N° Reserva</th>
+                  <th>Ida</th>
+                  <th>Regreso</th>
+                  <th>Acciones</th>
+                </tr>
+              </thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ADMIN TAB 4: CAMIONES (OPERATIVIDAD Y MANTENCIONES) -->
+      <section id="admin-tab-trucks" style="display: none;">
+        <div class="card filter-bar">
+          <div class="filter-group">
+            <input type="text" id="filter-truck-search" placeholder="Buscar por sigla (CM-110) o patente..." />
+          </div>
+          <button class="btn btn-outline btn-sm" id="btn-export-trucks-pdf">📄 PDF Operatividad Flota</button>
+          <button class="btn btn-primary btn-sm" id="btn-add-truck">+ Agregar Camión</button>
+        </div>
+
+        <div id="trucks-list" class="trucks-grid"></div>
+      </section>
+    </main>
+
+    <!-- MODAL: DETALLE / EDICIÓN CHOFER -->
+    <div id="modal-driver" class="modal" style="display: none;">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content card">
+        <div class="modal-header">
+          <h3 id="modal-driver-title">Ficha del Chofer</h3>
+          <button class="btn-close" data-close-modal="modal-driver">✕</button>
+        </div>
+        <div id="modal-driver-body" class="modal-body"></div>
+        <div id="modal-driver-footer" class="modal-footer"></div>
+      </div>
+    </div>
+
+    <!-- MODAL: AGREGAR / EDITAR PASAJE -->
+    <div id="modal-flight" class="modal" style="display: none;">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content card modal-sm">
+        <div class="modal-header">
+          <h3 id="modal-flight-title">Registrar Pasaje Aéreo</h3>
+          <button class="btn-close" data-close-modal="modal-flight">✕</button>
+        </div>
+        <form id="form-flight" class="modal-body">
+          <input type="hidden" id="flt-id" />
+          <div class="grid-2">
+            <div class="field">
+              <label for="flt-driver">Chofer *</label>
+              <select id="flt-driver" required></select>
+            </div>
+            <div class="field">
+              <label for="flt-code">N° de Reserva *</label>
+              <input type="text" id="flt-code" class="uppercase" placeholder="Ej: LA8492" required />
+            </div>
+          </div>
+          <div class="form-section" style="margin-bottom: 8px; padding-bottom: 12px;">
+            <h4>Tramo Ida (Santiago → Copiapó / Antofagasta)</h4>
+            <div class="grid-2">
+              <div class="field">
+                <label for="flt-out-date">Fecha Ida *</label>
+                <input type="date" id="flt-out-date" required />
+              </div>
+              <div class="field">
+                <label for="flt-out-time">Hora Ida *</label>
+                <input type="time" id="flt-out-time" required />
+              </div>
+            </div>
+          </div>
+          <div class="form-section" style="margin-bottom: 0; padding-bottom: 0; border: none;">
+            <h4>Tramo Regreso (Copiapó / Antofagasta → Santiago)</h4>
+            <div class="grid-2">
+              <div class="field">
+                <label for="flt-ret-date">Fecha Regreso *</label>
+                <input type="date" id="flt-ret-date" required />
+              </div>
+              <div class="field">
+                <label for="flt-ret-time">Hora Regreso *</label>
+                <input type="time" id="flt-ret-time" required />
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-modal="modal-flight">Cancelar</button>
+            <button type="submit" class="btn btn-primary" id="btn-save-flight">Guardar Pasaje</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODAL: PREVISUALIZACIÓN Y MAPEO DE EXCEL -->
+    <div id="modal-import-excel" class="modal" style="display: none;">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content card modal-lg">
+        <div class="modal-header">
+          <div>
+            <h3>Importar Pasajes desde Excel</h3>
+            <small id="imp-file-subtitle" style="color:var(--muted);"></small>
+          </div>
+          <button class="btn-close" data-close-modal="modal-import-excel">✕</button>
+        </div>
+        <div class="modal-body" id="imp-modal-body"></div>
+        <div class="modal-footer" id="imp-modal-footer">
+          <button type="button" class="btn btn-ghost" data-close-modal="modal-import-excel">Cancelar</button>
+          <button type="button" class="btn btn-primary" id="btn-confirm-import-excel">Confirmar e Importar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- MODAL: AGREGAR / EDITAR CAMIÓN -->
+    <div id="modal-truck" class="modal" style="display: none;">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content card modal-sm">
+        <div class="modal-header">
+          <h3 id="modal-truck-title">Camión y Operatividad</h3>
+          <button class="btn-close" data-close-modal="modal-truck">✕</button>
+        </div>
+        <form id="form-truck" class="modal-body">
+          <input type="hidden" id="trk-id" />
+          <div class="grid-3">
+            <div class="field">
+              <label for="trk-code">Sigla Mandante *</label>
+              <input type="text" id="trk-code" class="uppercase" placeholder="Ej: CM-110" required />
+            </div>
+            <div class="field">
+              <label for="trk-plate">Patente *</label>
+              <input type="text" id="trk-plate" class="uppercase" placeholder="Ej: LXHD-27" required />
+            </div>
+            <div class="field">
+              <label for="trk-type">Tipo</label>
+              <input type="text" id="trk-type" placeholder="Ej: Camión Tolva" value="Camión Tolva" />
+            </div>
+          </div>
+          <div class="grid-3">
+            <div class="field">
+              <label for="trk-soap">Venc. SOAP</label>
+              <input type="date" id="trk-soap" />
+            </div>
+            <div class="field">
+              <label for="trk-permit">Venc. Permiso Circulación</label>
+              <input type="date" id="trk-permit" />
+            </div>
+            <div class="field">
+              <label for="trk-rt">Venc. Revisión Técnica</label>
+              <input type="date" id="trk-rt" />
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-modal="modal-truck">Cancelar</button>
+            <button type="submit" class="btn btn-primary">Guardar Camión</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- MODAL: HISTORIAL MANTENCIÓN CAMIÓN -->
+    <div id="modal-maint" class="modal" style="display: none;">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content card">
+        <div class="modal-header">
+          <h3 id="modal-maint-title">Historial de Mantenciones</h3>
+          <button class="btn-close" data-close-modal="modal-maint">✕</button>
+        </div>
+        <div id="modal-maint-body" class="modal-body"></div>
+      </div>
+    </div>
+
+    <!-- MODAL: CONFIGURACIÓN -->
+    <div id="modal-settings" class="modal" style="display: none;">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content card modal-sm">
+        <div class="modal-header">
+          <h3>Configuración</h3>
+          <button class="btn-close" data-close-modal="modal-settings">✕</button>
+        </div>
+        <form id="form-settings" class="modal-body">
+          <div class="grid-2">
+            <div class="field">
+              <label for="cfg-pin-field">Clave Encargados</label>
+              <input type="text" id="cfg-pin-field" required />
+            </div>
+            <div class="field">
+              <label for="cfg-pin-admin">Clave Administrador</label>
+              <input type="text" id="cfg-pin-admin" required />
+            </div>
+          </div>
+          <div class="field">
+            <label for="cfg-auth-email">Correo de Autorización (Mandante)</label>
+            <input type="email" id="cfg-auth-email" placeholder="autorizaciones@mandante.cl" />
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="cfg-g1-shift">Estado Grupo 1 (Chañaral)</label>
+              <select id="cfg-g1-shift">
+                <option value="En Faena (14d)">En Faena (14d)</option>
+                <option value="De Bajada (7d)">De Bajada (7d)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfg-g2-shift">Estado Grupo 2 (Chañaral)</label>
+              <select id="cfg-g2-shift">
+                <option value="En Faena (14d)">En Faena (14d)</option>
+                <option value="De Bajada (7d)">De Bajada (7d)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfg-g3-shift">Estado Grupo 3 (Chañaral)</label>
+              <select id="cfg-g3-shift">
+                <option value="En Faena (14d)">En Faena (14d)</option>
+                <option value="De Bajada (7d)">De Bajada (7d)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="cfg-toc-shift">Estado Tocopilla</label>
+              <select id="cfg-toc-shift">
+                <option value="En Faena (14d)">En Faena (14d)</option>
+                <option value="De Bajada (7d)">De Bajada (7d)</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="cfg-firebase">Sincronización en la Nube — Firebase Config JSON</label>
+            <textarea id="cfg-firebase" rows="3" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'></textarea>
+            <small class="field-hint" style="color:var(--muted);">Al pegar tu configuración de Firebase, todos los choferes, vuelos, camiones y calendario T/B se guardan y sincronizan en la nube en tiempo real.</small>
+          </div>
+          <div class="modal-footer">
+            <button type="button" class="btn btn-ghost" data-close-modal="modal-settings">Cancelar</button>
+            <button type="submit" class="btn btn-primary">Guardar</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="pdf.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,1618 @@
+// =====================================================
+// Camiones Rosita — Flota, Turnos 14x7 (T/B), Pasajes y PDF
+// =====================================================
+
+const DB_NAME = 'CamionesRositaV2';
+const DB_VERSION = 1;
+const SETTINGS_KEY = 'camiones_rosita_v2_settings';
+const CALENDAR_KEY = 'camiones_rosita_calendar_v1';
+
+const DEFAULT_FIREBASE_CONFIG = {
+  apiKey: "AIzaSyBrpGugyiTSzJvfmFS1X-h8BTM15RZuldg",
+  authDomain: "camiones-rosita.firebaseapp.com",
+  databaseURL: "https://camiones-rosita-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "camiones-rosita",
+  storageBucket: "camiones-rosita.firebasestorage.app",
+  messagingSenderId: "395897839123",
+  appId: "1:395897839123:web:d8697d3b46949f420969e6",
+  measurementId: "G-4NRHGLJ8NZ"
+};
+
+const ALL_GROUPS = ['Grupo 1', 'Grupo 2', 'Grupo 3', 'Tocopilla'];
+
+const DEFAULT_SETTINGS = {
+  pinField: '1234',
+  pinAdmin: '9999',
+  authEmail: '',
+  firebaseConfig: JSON.stringify(DEFAULT_FIREBASE_CONFIG),
+  groupShifts: {
+    'Grupo 1': 'En Faena (14d)',
+    'Grupo 2': 'De Bajada (7d)',
+    'Grupo 3': 'En Faena (14d)',
+    'Tocopilla': 'En Faena (14d)'
+  }
+};
+
+let currentRole = null;
+let pendingDocs = {};
+let state = { drivers: [], trucks: [], flights: [] };
+
+// ---------- Utilidades de Fechas y RUT ----------
+function getSettings() {
+  try {
+    const raw = localStorage.getItem(SETTINGS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return {
+      ...DEFAULT_SETTINGS,
+      ...parsed,
+      firebaseConfig: (parsed.firebaseConfig && parsed.firebaseConfig.trim())
+        ? parsed.firebaseConfig
+        : DEFAULT_SETTINGS.firebaseConfig,
+      groupShifts: { ...DEFAULT_SETTINGS.groupShifts, ...(parsed.groupShifts || {}) }
+    };
+  } catch {
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function saveSettings(s) {
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(s));
+}
+
+function getCalendarMap() {
+  try {
+    return JSON.parse(localStorage.getItem(CALENDAR_KEY) || '{}');
+  } catch {
+    return {};
+  }
+}
+
+async function saveCalendarMap(map) {
+  localStorage.setItem(CALENDAR_KEY, JSON.stringify(map));
+  const cloud = getCloudDb();
+  if (cloud) {
+    await cloud.collection('cr_calendar').doc('main').set({ data: map });
+  }
+}
+
+async function syncCalendarFromCloud() {
+  const cloud = getCloudDb();
+  if (!cloud) return;
+  const doc = await cloud.collection('cr_calendar').doc('main').get();
+  if (doc.exists && doc.data().data) {
+    localStorage.setItem(CALENDAR_KEY, JSON.stringify(doc.data().data));
+  }
+}
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  setTimeout(() => el.classList.remove('show'), 3200);
+}
+
+function todayISO() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function formatDateCL(iso) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-');
+  return d && m && y ? `${d}/${m}/${y}` : iso;
+}
+
+function addMonthsISO(iso, months) {
+  if (!iso) return '';
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(y, m - 1 + months, d);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+}
+
+function daysUntil(iso) {
+  if (!iso) return null;
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  const [y, m, d] = iso.split('-').map(Number);
+  const target = new Date(y, m - 1, d);
+  return Math.round((target - now) / (1000 * 60 * 60 * 24));
+}
+
+function expiryBadge(iso, labelPrefix = '') {
+  if (!iso) return `<span class="badge badge-slate">${labelPrefix}Sin fecha</span>`;
+  const days = daysUntil(iso);
+  const dateStr = formatDateCL(iso);
+  if (days < 0) return `<span class="badge badge-red">${labelPrefix}${dateStr} (Vencido)</span>`;
+  if (days <= 30) return `<span class="badge badge-amber">${labelPrefix}${dateStr} (${days}d)</span>`;
+  return `<span class="badge badge-green">${labelPrefix}${dateStr}</span>`;
+}
+
+function cleanRut(val) { return val.replace(/[^0-9kK]/g, '').toUpperCase(); }
+function formatRut(val) {
+  const c = cleanRut(val);
+  if (c.length <= 1) return c;
+  return `${c.slice(0, -1).replace(/\B(?=(\d{3})+(?!\d))/g, '.')}-${c.slice(-1)}`;
+}
+function validateRut(val) {
+  const c = cleanRut(val);
+  if (c.length < 7) return false;
+  const body = c.slice(0, -1), dv = c.slice(-1);
+  let sum = 0, mul = 2;
+  for (let i = body.length - 1; i >= 0; i--) {
+    sum += parseInt(body[i], 10) * mul;
+    mul = mul === 7 ? 2 : mul + 1;
+  }
+  const res = 11 - (sum % 11);
+  const exp = res === 11 ? '0' : res === 10 ? 'K' : String(res);
+  return dv === exp;
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+function compressImage(file, maxW = 1280, quality = 0.8) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const ratio = Math.min(1, maxW / img.width);
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(img.width * ratio);
+        canvas.height = Math.round(img.height * ratio);
+        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.onerror = reject;
+      img.src = e.target.result;
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+// ---------- Nube (Firebase Firestore) + Respaldo Local (IndexedDB) ----------
+let firestoreDb = null;
+
+function getCloudDb() {
+  if (firestoreDb) return firestoreDb;
+  if (typeof firebase === 'undefined') return null;
+  const raw = (getSettings().firebaseConfig || '').trim();
+  try {
+    const cfg = raw ? JSON.parse(raw) : DEFAULT_FIREBASE_CONFIG;
+    if (!firebase.apps.length) firebase.initializeApp(cfg);
+    firestoreDb = firebase.firestore();
+    return firestoreDb;
+  } catch {
+    return null;
+  }
+}
+
+function openDB() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = (e) => {
+      const db = e.target.result;
+      ['drivers', 'trucks', 'flights'].forEach((s) => {
+        if (!db.objectStoreNames.contains(s)) db.createObjectStore(s, { keyPath: 'id' });
+      });
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function dbPut(store, item) {
+  const cloud = getCloudDb();
+  if (cloud) {
+    await cloud.collection(`cr_${store}`).doc(String(item.id)).set(item);
+    return;
+  }
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).put(item);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+  });
+}
+
+async function dbGetAll(store) {
+  const cloud = getCloudDb();
+  if (cloud) {
+    const snap = await cloud.collection(`cr_${store}`).get();
+    return snap.docs.map(d => d.data());
+  }
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, 'readonly');
+    const req = tx.objectStore(store).getAll();
+    req.onsuccess = () => res(req.result || []);
+    req.onerror = () => rej(req.error);
+  });
+}
+
+async function dbDelete(store, id) {
+  const cloud = getCloudDb();
+  if (cloud) {
+    await cloud.collection(`cr_${store}`).doc(String(id)).delete();
+    return;
+  }
+  const db = await openDB();
+  return new Promise((res, rej) => {
+    const tx = db.transaction(store, 'readwrite');
+    tx.objectStore(store).delete(id);
+    tx.oncomplete = () => res();
+    tx.onerror = () => rej(tx.error);
+  });
+}
+
+async function refreshData() {
+  const [drivers, trucks, flights] = await Promise.all([
+    dbGetAll('drivers'),
+    dbGetAll('trucks'),
+    dbGetAll('flights'),
+    syncCalendarFromCloud()
+  ]);
+  state.drivers = drivers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  state.trucks = trucks.sort((a, b) => a.code.localeCompare(b.code));
+  state.flights = flights.sort((a, b) => (b.outboundDate || '').localeCompare(a.outboundDate || ''));
+  populateSelectors();
+  if (currentRole === 'admin') renderAdminAll();
+}
+
+function populateSelectors() {
+  const truckOpts = `<option value="">Sin asignar / Por definir</option>` +
+    state.trucks.map(t => `<option value="${t.id}">${escapeHtml(t.code)} (${escapeHtml(t.plate)})</option>`).join('');
+  document.getElementById('drv-truck').innerHTML = truckOpts;
+  document.getElementById('qm-truck').innerHTML = state.trucks.length
+    ? state.trucks.map(t => `<option value="${t.id}">${escapeHtml(t.code)} (${escapeHtml(t.plate)})</option>`).join('')
+    : '<option value="">Primero agrega camiones en Admin</option>';
+
+  const drvOpts = state.drivers.length
+    ? state.drivers.filter(d => d.opStatus !== 'inactive').map(d => `<option value="${d.id}">${escapeHtml(d.name)} (${d.group})</option>`).join('')
+    : '<option value="">No hay choferes registrados</option>';
+  document.getElementById('qs-driver').innerHTML = drvOpts;
+  document.getElementById('flt-driver').innerHTML = drvOpts;
+}
+
+// ---------- Navegación y Login ----------
+function switchView(role) {
+  currentRole = role;
+  document.getElementById('view-login').style.display = role ? 'none' : 'block';
+  document.getElementById('view-field').style.display = role === 'field' ? 'block' : 'none';
+  document.getElementById('view-admin').style.display = role === 'admin' ? 'block' : 'none';
+  document.getElementById('topbar-actions').style.display = role ? 'flex' : 'none';
+
+  const badge = document.getElementById('role-badge');
+  badge.textContent = role === 'field' ? 'Acceso Encargados' : 'Administrador';
+  if (role === 'field') document.getElementById('qm-date').value = todayISO();
+  if (role === 'admin') {
+    const calMonth = document.getElementById('cal-month');
+    if (!calMonth.value) calMonth.value = todayISO().slice(0, 7);
+  }
+  refreshData();
+}
+
+document.getElementById('form-login-field').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (document.getElementById('pin-field').value.trim() === getSettings().pinField) {
+    document.getElementById('pin-field').value = '';
+    switchView('field');
+  } else showToast('Clave incorrecta');
+});
+
+document.getElementById('form-login-admin').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (document.getElementById('pin-admin').value.trim() === getSettings().pinAdmin) {
+    document.getElementById('pin-admin').value = '';
+    switchView('admin');
+  } else showToast('Clave de administrador incorrecta');
+});
+
+document.getElementById('btn-logout').addEventListener('click', () => switchView(null));
+
+// Tabs Terreno
+document.querySelectorAll('[data-field-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-field-tab]').forEach(b => b.classList.remove('active'));
+    btn.classList.add('active');
+    const target = btn.dataset.fieldTab;
+    ['new-driver', 'driver-status', 'truck-maint'].forEach((t) => {
+      document.getElementById(`field-tab-${t}`).style.display = t === target ? 'block' : 'none';
+    });
+  });
+});
+
+// Tabs Admin
+function activateAdminTab(target) {
+  document.querySelectorAll('[data-admin-tab]').forEach(b => {
+    b.classList.toggle('active', b.dataset.adminTab === target);
+  });
+  ['overview', 'drivers', 'flights', 'trucks'].forEach((t) => {
+    document.getElementById(`admin-tab-${t}`).style.display = t === target ? 'block' : 'none';
+  });
+}
+
+document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
+  btn.addEventListener('click', () => activateAdminTab(btn.dataset.adminTab));
+});
+
+document.getElementById('btn-admin-new-driver').addEventListener('click', () => {
+  switchView('field');
+  document.querySelector('[data-field-tab="new-driver"]').click();
+});
+
+// ---------- Lógica Formulario Nuevo Chofer ----------
+const rutInput = document.getElementById('drv-rut');
+const rutFeedback = document.getElementById('rut-feedback');
+rutInput.addEventListener('input', (e) => {
+  e.target.value = formatRut(e.target.value);
+  if (cleanRut(e.target.value).length >= 8) {
+    const ok = validateRut(e.target.value);
+    rutFeedback.textContent = ok ? 'RUT válido' : 'Dígito verificador no coincide';
+    rutFeedback.className = `field-hint ${ok ? 'hint-ok' : 'hint-err'}`;
+  } else rutFeedback.textContent = '';
+});
+
+const DOC_META = {
+  idFront: ['🪪', 'Cédula (Frente)'],
+  idBack: ['🪪', 'Cédula (Reverso)'],
+  license: ['🚗', 'Licencia Conducir'],
+  background: ['📄', 'Cert. Antecedentes'],
+  drivingRecord: ['📑', 'Hoja de Vida Conductor'],
+  cv: ['📝', 'Currículum'],
+  psycho: ['🩺', 'Psicosensotécnico']
+};
+
+document.querySelectorAll('.photo-slot').forEach((slot) => {
+  const key = slot.dataset.slot;
+  const input = document.getElementById(`photo-${key}`);
+  const preview = document.getElementById(`preview-${key}`);
+  const removeBtn = slot.querySelector('.btn-remove-photo');
+
+  slot.addEventListener('click', (e) => { if (e.target !== removeBtn) input.click(); });
+  input.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    pendingDocs[key] = await compressImage(file);
+    preview.innerHTML = `<img src="${pendingDocs[key]}" alt="${key}" />`;
+    removeBtn.style.display = 'block';
+  });
+  removeBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    delete pendingDocs[key];
+    input.value = '';
+    removeBtn.style.display = 'none';
+    preview.innerHTML = `<span class="photo-emoji">${DOC_META[key][0]}</span><strong>${DOC_META[key][1]}</strong><span>Subir imagen</span>`;
+  });
+});
+
+document.getElementById('form-driver').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const driver = {
+    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+    createdAt: Date.now(),
+    name: document.getElementById('drv-name').value.trim(),
+    rut: document.getElementById('drv-rut').value.trim(),
+    phone: document.getElementById('drv-phone').value.trim(),
+    group: document.getElementById('drv-group').value,
+    truckId: document.getElementById('drv-truck').value,
+    faena: document.getElementById('drv-faena').value.trim(),
+    licenseExpiry: document.getElementById('drv-license-exp').value,
+    contractStart: document.getElementById('drv-contract-start').value,
+    contractEnd: document.getElementById('drv-contract-end').value,
+    psychoExpiry: document.getElementById('drv-psycho-exp').value,
+    submittedBy: document.getElementById('drv-submitted-by').value.trim(),
+    notes: document.getElementById('drv-notes').value.trim(),
+    docs: { ...pendingDocs },
+    authStatus: 'pending',
+    opStatus: 'working'
+  };
+  await dbPut('drivers', driver);
+  e.target.reset();
+  rutFeedback.textContent = '';
+  document.querySelectorAll('.btn-remove-photo').forEach(b => b.click());
+  pendingDocs = {};
+  await refreshData();
+  showToast(`Chofer ${driver.name} guardado y listo para PDF`);
+});
+
+document.getElementById('form-quick-status').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('qs-driver').value;
+  const drv = state.drivers.find(d => d.id === id);
+  if (!drv) return;
+  drv.opStatus = document.getElementById('qs-status').value;
+  const note = document.getElementById('qs-note').value.trim();
+  if (note) drv.notes = note;
+  await dbPut('drivers', drv);
+  document.getElementById('qs-note').value = '';
+  await refreshData();
+  showToast(`Estado actualizado para ${drv.name}`);
+});
+
+document.getElementById('form-quick-maint').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('qm-truck').value;
+  const trk = state.trucks.find(t => t.id === id);
+  if (!trk) return;
+  trk.maintenances = trk.maintenances || [];
+  trk.maintenances.unshift({
+    date: document.getElementById('qm-date').value,
+    description: document.getElementById('qm-desc').value.trim(),
+    by: document.getElementById('qm-by').value.trim() || 'Encargado'
+  });
+  trk.maintenances.sort((a, b) => b.date.localeCompare(a.date));
+  await dbPut('trucks', trk);
+  document.getElementById('qm-desc').value = '';
+  await refreshData();
+  showToast(`Mantención registrada en ${trk.code}`);
+});
+
+// ---------- Renderizado Panel Administrador ----------
+const OP_STATUS = {
+  working: ['✓ Trabajando', 'badge-green'],
+  off: ['De bajada', 'badge-blue'],
+  permit: ['Permiso', 'badge-amber'],
+  medical: ['Lic. Médica', 'badge-red'],
+  inactive: ['Inactivo', 'badge-slate']
+};
+
+const AUTH_STATUS = {
+  pending: ['Pendiente envío', 'badge-amber'],
+  sent: ['Enviado a autorizar', 'badge-blue'],
+  authorized: ['Autorizado', 'badge-green']
+};
+
+function getTruckLabel(truckId) {
+  const t = state.trucks.find(x => x.id === truckId);
+  return t ? `${t.code} (${t.plate})` : 'Sin camión';
+}
+
+function renderAdminAll() {
+  renderAlertsAndGroups();
+  renderShiftCalendar();
+  renderOverviewTable();
+  renderDriversList();
+  renderFlightsTable();
+  renderTrucksGrid();
+}
+
+function renderAlertsAndGroups() {
+  const alerts = [];
+  state.drivers.filter(d => d.opStatus !== 'inactive').forEach((d) => {
+    const cDays = daysUntil(d.contractEnd);
+    if (cDays !== null && cDays <= 30) {
+      alerts.push(`📄 <strong>${escapeHtml(d.name)}</strong> (${d.group}): contrato ${cDays < 0 ? 'vencido' : `vence en ${cDays} días`} (${formatDateCL(d.contractEnd)}) — preparar carta anexo 6 meses.`);
+    }
+    const lDays = daysUntil(d.licenseExpiry);
+    if (lDays !== null && lDays <= 30) {
+      alerts.push(`🚗 <strong>${escapeHtml(d.name)}</strong>: licencia ${lDays < 0 ? 'vencida' : `vence en ${lDays} días`} (${formatDateCL(d.licenseExpiry)}).`);
+    }
+  });
+
+  state.trucks.forEach((t) => {
+    [['SOAP', t.soapExpiry], ['Permiso Circulación', t.permitExpiry], ['Revisión Técnica', t.rtExpiry]].forEach(([lbl, dt]) => {
+      const days = daysUntil(dt);
+      if (days !== null && days <= 30) {
+        alerts.push(`🚛 <strong>${escapeHtml(t.code)} (${escapeHtml(t.plate)})</strong>: ${lbl} ${days < 0 ? 'vencido' : `vence en ${days} días`} (${formatDateCL(dt)}).`);
+      }
+    });
+    const lastM = t.maintenances && t.maintenances[0];
+    if (lastM) {
+      const nextM = addMonthsISO(lastM.date, 2);
+      const mDays = daysUntil(nextM);
+      if (mDays !== null && mDays <= 14) {
+        alerts.push(`🔧 <strong>${escapeHtml(t.code)}</strong>: mantención bimestral ${mDays < 0 ? 'atrasada' : `corresponde en ${mDays} días`} (${formatDateCL(nextM)}).`);
+      }
+    }
+  });
+
+  const box = document.getElementById('alerts-box');
+  if (alerts.length > 0) {
+    box.style.display = 'block';
+    box.innerHTML = `<h4>⚠️ Alertas de Vencimientos y Mantenciones (${alerts.length})</h4><ul class="alerts-list">${alerts.map(a => `<li>${a}</li>`).join('')}</ul>`;
+  } else {
+    box.style.display = 'none';
+  }
+
+  const settings = getSettings();
+  const grid = document.getElementById('groups-summary-grid');
+  grid.innerHTML = ALL_GROUPS.map((g) => {
+    const members = state.drivers.filter(d => d.group === g && d.opStatus !== 'inactive');
+    const working = members.filter(d => d.opStatus === 'working').length;
+    const off = members.filter(d => d.opStatus === 'off').length;
+    const permit = members.filter(d => d.opStatus === 'permit' || d.opStatus === 'medical').length;
+    const shift = settings.groupShifts[g] || 'En Faena (14d)';
+    const shiftBadge = shift.includes('Faena') ? 'badge-green' : 'badge-blue';
+    const sub = g === 'Tocopilla' ? 'Antofagasta' : 'Chañaral · 14x7';
+    const targetCap = g === 'Tocopilla' ? '' : ' / 14';
+    return `
+      <div class="group-card">
+        <div class="group-head">
+          <div><h3>${g}</h3><small style="color:var(--muted);">${sub}</small></div>
+          <span class="badge ${shiftBadge}">${shift}</span>
+        </div>
+        <div><strong>${members.length}${targetCap}</strong> choferes activos</div>
+        <div class="group-counts">
+          <span>✓ Trabajando: <strong>${working}</strong></span>
+          <span>Bajada: <strong>${off}</strong></span>
+          <span>Permiso/Lic: <strong>${permit}</strong></span>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+// ---------- Calendario de Turnos T / B ----------
+function renderShiftCalendar() {
+  const monthInput = document.getElementById('cal-month');
+  const ym = monthInput.value || todayISO().slice(0, 7);
+  monthInput.value = ym;
+  const [year, month] = ym.split('-').map(Number);
+  const daysInMonth = new Date(year, month, 0).getDate();
+  const calMap = getCalendarMap();
+
+  let html = `<table class="data-table cal-table"><thead><tr><th>Grupo / Faena</th>`;
+  for (let d = 1; d <= daysInMonth; d++) html += `<th>${d}</th>`;
+  html += `</tr></thead><tbody>`;
+
+  ALL_GROUPS.forEach((g) => {
+    const label = g === 'Tocopilla' ? 'Tocopilla (ANF)' : `${g} (Chañaral)`;
+    html += `<tr><td>${label}</td>`;
+    for (let d = 1; d <= daysInMonth; d++) {
+      const iso = `${ym}-${String(d).padStart(2, '0')}`;
+      const val = (calMap[g] && calMap[g][iso]) || '';
+      const cls = val === 'T' ? 'cal-T' : val === 'B' ? 'cal-B' : 'cal-empty';
+      html += `<td class="cal-cell ${cls}" data-cal-g="${g}" data-cal-d="${iso}">${val || '·'}</td>`;
+    }
+    html += `</tr>`;
+  });
+
+  html += `</tbody></table>`;
+  document.getElementById('shift-calendar-wrap').innerHTML = html;
+}
+
+document.getElementById('cal-month').addEventListener('change', renderShiftCalendar);
+
+document.getElementById('shift-calendar-wrap').addEventListener('click', (e) => {
+  const cell = e.target.closest('.cal-cell');
+  if (!cell) return;
+  const g = cell.dataset.calG;
+  const d = cell.dataset.calD;
+  const calMap = getCalendarMap();
+  calMap[g] = calMap[g] || {};
+  const cur = calMap[g][d] || '';
+  const next = cur === '' ? 'T' : cur === 'T' ? 'B' : '';
+  if (next) calMap[g][d] = next;
+  else delete calMap[g][d];
+  saveCalendarMap(calMap);
+  renderShiftCalendar();
+});
+
+document.getElementById('btn-gen-14x7').addEventListener('click', () => {
+  const ym = document.getElementById('cal-month').value || todayISO().slice(0, 7);
+  const startG1 = prompt('Fecha de inicio de TRABAJO (T) para Grupo 1 (formato AAAA-MM-DD):', `${ym}-01`);
+  if (!startG1) return;
+  const calMap = getCalendarMap();
+  const [year, month] = ym.split('-').map(Number);
+  const daysInMonth = new Date(year, month, 0).getDate();
+
+  const offsets = { 'Grupo 1': 0, 'Grupo 2': 7, 'Grupo 3': 14 };
+  const [sy, sm, sd] = startG1.split('-').map(Number);
+  const baseDate = new Date(sy, sm - 1, sd);
+
+  Object.entries(offsets).forEach(([g, off]) => {
+    calMap[g] = calMap[g] || {};
+    for (let d = 1; d <= daysInMonth; d++) {
+      const cur = new Date(year, month - 1, d);
+      const diff = Math.round((cur - baseDate) / (1000 * 60 * 60 * 24)) - off;
+      const mod = ((diff % 21) + 21) % 21;
+      const iso = `${ym}-${String(d).padStart(2, '0')}`;
+      calMap[g][iso] = mod < 14 ? 'T' : 'B';
+    }
+  });
+
+  saveCalendarMap(calMap);
+  renderShiftCalendar();
+  showToast('Ciclo 14x7 (T/B) generado para Grupos 1, 2 y 3');
+});
+
+function renderOverviewTable() {
+  const gf = document.getElementById('overview-group-filter').value;
+  const sf = document.getElementById('overview-status-filter').value;
+  const tbody = document.querySelector('#overview-table tbody');
+
+  const rows = state.drivers.filter((d) => {
+    if (gf !== 'all' && d.group !== gf) return false;
+    if (sf === 'active_only' && d.opStatus === 'inactive') return false;
+    return true;
+  });
+
+  tbody.innerHTML = rows.length ? rows.map((d) => {
+    const [opTxt, opCls] = OP_STATUS[d.opStatus] || OP_STATUS.working;
+    const [auTxt, auCls] = AUTH_STATUS[d.authStatus] || AUTH_STATUS.pending;
+    return `
+      <tr>
+        <td><strong>${d.group}</strong></td>
+        <td>${escapeHtml(d.name)}<br><small style="color:var(--muted)">${escapeHtml(d.rut)}</small></td>
+        <td>${escapeHtml(getTruckLabel(d.truckId))}</td>
+        <td><span class="badge ${opCls}">${opTxt}</span></td>
+        <td><span class="badge ${auCls}">${auTxt}</span></td>
+        <td>${expiryBadge(d.contractEnd, 'Cont: ')} ${expiryBadge(d.licenseExpiry, 'Lic: ')}</td>
+      </tr>
+    `;
+  }).join('') : `<tr><td colspan="6" style="text-align:center;color:var(--muted)">Sin registros</td></tr>`;
+}
+
+document.getElementById('overview-group-filter').addEventListener('change', renderOverviewTable);
+document.getElementById('overview-status-filter').addEventListener('change', renderOverviewTable);
+
+// ---------- Tab Choferes e Ingresos (PDF) ----------
+function renderDriversList() {
+  const q = document.getElementById('filter-drv-search').value.trim().toLowerCase();
+  const gf = document.getElementById('filter-drv-group').value;
+  const af = document.getElementById('filter-drv-auth').value;
+
+  const list = state.drivers.filter((d) => {
+    if (gf !== 'all' && d.group !== gf) return false;
+    if (af !== 'all' && d.authStatus !== af) return false;
+    if (q) {
+      const hay = `${d.name} ${d.rut} ${getTruckLabel(d.truckId)}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const container = document.getElementById('drivers-list');
+  if (!list.length) {
+    container.innerHTML = `<div class="card" style="padding:32px;text-align:center;color:var(--muted)">No hay choferes con este filtro.</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map((d) => {
+    const [opTxt, opCls] = OP_STATUS[d.opStatus] || OP_STATUS.working;
+    const [auTxt, auCls] = AUTH_STATUS[d.authStatus] || AUTH_STATUS.pending;
+    const pills = Object.entries(DOC_META).map(([k, [, label]]) => {
+      const ok = Boolean(d.docs && d.docs[k]);
+      return `<span class="doc-pill ${ok ? 'ok' : 'missing'}">${ok ? '✓' : '·'} ${label}</span>`;
+    }).join('');
+
+    return `
+      <div class="submission-card">
+        <div class="sub-main">
+          <div class="sub-title-row">
+            <strong>${escapeHtml(d.name)}</strong>
+            <span class="badge ${auCls}">${auTxt}</span>
+            <span class="badge ${opCls}">${opTxt}</span>
+          </div>
+          <div class="sub-meta">
+            <span>🪪 ${escapeHtml(d.rut)}</span>
+            <span>👥 ${d.group}</span>
+            <span>🚛 ${escapeHtml(getTruckLabel(d.truckId))}</span>
+          </div>
+          <div class="doc-pills">${pills}</div>
+        </div>
+        <div class="sub-actions">
+          <button class="btn btn-outline btn-sm" data-drv-act="view" data-id="${d.id}">Ver / Editar</button>
+          <button class="btn btn-primary btn-sm" data-drv-act="pdf" data-id="${d.id}">Descargar PDF</button>
+          <button class="btn btn-success btn-sm" data-drv-act="email" data-id="${d.id}">Correo</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+['filter-drv-search', 'filter-drv-group', 'filter-drv-auth'].forEach((id) => {
+  document.getElementById(id).addEventListener('input', renderDriversList);
+  document.getElementById(id).addEventListener('change', renderDriversList);
+});
+
+document.getElementById('drivers-list').addEventListener('click', async (e) => {
+  const btn = e.target.closest('button[data-drv-act]');
+  if (!btn) return;
+  const drv = state.drivers.find(d => d.id === btn.dataset.id);
+  if (!drv) return;
+  const act = btn.dataset.drvAct;
+
+  if (act === 'pdf') {
+    const file = await generateDriverAuthorizationPDF(drv, getTruckLabel(drv.truckId));
+    showToast(`PDF descargado: ${file}`);
+  } else if (act === 'email') {
+    const to = getSettings().authEmail || '';
+    const sub = encodeURIComponent(`Autorización Ingreso - ${drv.name} (${drv.rut}) - ${getTruckLabel(drv.truckId)}`);
+    const body = encodeURIComponent(
+      `Estimado/a,\n\nSolicito autorización de ingreso a faena para el conductor:\n\n` +
+      `- Nombre: ${drv.name}\n- RUT: ${drv.rut}\n- Grupo: ${drv.group}\n- Camión: ${getTruckLabel(drv.truckId)}\n\n` +
+      `Se adjunta PDF con cédula, licencia, certificado de antecedentes, hoja de vida, currículum y examen psicosensotécnico.\n\nSaludos.`
+    );
+    drv.authStatus = drv.authStatus === 'pending' ? 'sent' : drv.authStatus;
+    await dbPut('drivers', drv);
+    await refreshData();
+    window.location.href = `mailto:${to}?subject=${sub}&body=${body}`;
+    showToast('Abriendo correo. Adjunta el PDF descargado.');
+  } else if (act === 'view') {
+    openDriverModal(drv);
+  }
+});
+
+function openDriverModal(drv) {
+  document.getElementById('modal-driver-title').textContent = `${drv.name} (${drv.rut})`;
+  const photos = Object.entries(DOC_META)
+    .filter(([k]) => drv.docs && drv.docs[k])
+    .map(([k, [, lbl]]) => `<div class="detail-photo-box"><img src="${drv.docs[k]}" /><span>${lbl}</span></div>`)
+    .join('');
+
+  document.getElementById('modal-driver-body').innerHTML = `
+    <div class="grid-3">
+      <div class="field">
+        <label>Estado Autorización</label>
+        <select id="md-auth">
+          <option value="pending" ${drv.authStatus === 'pending' ? 'selected' : ''}>Pendiente envío</option>
+          <option value="sent" ${drv.authStatus === 'sent' ? 'selected' : ''}>Enviado a autorizar</option>
+          <option value="authorized" ${drv.authStatus === 'authorized' ? 'selected' : ''}>Autorizado</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Estado Operativo</label>
+        <select id="md-op">
+          <option value="working" ${drv.opStatus === 'working' ? 'selected' : ''}>Trabajando (En faena)</option>
+          <option value="off" ${drv.opStatus === 'off' ? 'selected' : ''}>De bajada (Descanso)</option>
+          <option value="permit" ${drv.opStatus === 'permit' ? 'selected' : ''}>Permiso</option>
+          <option value="medical" ${drv.opStatus === 'medical' ? 'selected' : ''}>Licencia médica</option>
+          <option value="inactive" ${drv.opStatus === 'inactive' ? 'selected' : ''}>Inactivo</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Grupo / Turno</label>
+        <select id="md-group">
+          <option value="Grupo 1" ${drv.group === 'Grupo 1' ? 'selected' : ''}>Grupo 1 (Chañaral)</option>
+          <option value="Grupo 2" ${drv.group === 'Grupo 2' ? 'selected' : ''}>Grupo 2 (Chañaral)</option>
+          <option value="Grupo 3" ${drv.group === 'Grupo 3' ? 'selected' : ''}>Grupo 3 (Chañaral)</option>
+          <option value="Tocopilla" ${drv.group === 'Tocopilla' ? 'selected' : ''}>Tocopilla (Antofagasta)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Camión Asignado</label>
+        <select id="md-truck">
+          <option value="">Sin asignar</option>
+          ${state.trucks.map(t => `<option value="${t.id}" ${drv.truckId === t.id ? 'selected' : ''}>${escapeHtml(t.code)} (${escapeHtml(t.plate)})</option>`).join('')}
+        </select>
+      </div>
+      <div class="field">
+        <label>Venc. Contrato (Anexo)</label>
+        <input type="date" id="md-contract-end" value="${drv.contractEnd || ''}" />
+      </div>
+      <div class="field">
+        <label>Venc. Licencia</label>
+        <input type="date" id="md-license-exp" value="${drv.licenseExpiry || ''}" />
+      </div>
+    </div>
+    <div class="detail-photos">${photos || '<p style="color:var(--muted)">Sin documentos adjuntos aún.</p>'}</div>
+  `;
+
+  const footer = document.getElementById('modal-driver-footer');
+  footer.innerHTML = '';
+  const btnDel = document.createElement('button');
+  btnDel.className = 'btn btn-danger-ghost';
+  btnDel.textContent = 'Eliminar';
+  btnDel.onclick = async () => {
+    if (confirm('¿Eliminar este chofer?')) {
+      await dbDelete('drivers', drv.id);
+      closeModal('modal-driver');
+      await refreshData();
+    }
+  };
+  const btnSave = document.createElement('button');
+  btnSave.className = 'btn btn-primary';
+  btnSave.textContent = 'Guardar Cambios';
+  btnSave.onclick = async () => {
+    drv.authStatus = document.getElementById('md-auth').value;
+    drv.opStatus = document.getElementById('md-op').value;
+    drv.group = document.getElementById('md-group').value;
+    drv.truckId = document.getElementById('md-truck').value;
+    drv.contractEnd = document.getElementById('md-contract-end').value;
+    drv.licenseExpiry = document.getElementById('md-license-exp').value;
+    await dbPut('drivers', drv);
+    closeModal('modal-driver');
+    await refreshData();
+    showToast('Ficha actualizada');
+  };
+  footer.append(btnDel, btnSave);
+  openModal('modal-driver');
+}
+
+// ---------- Tab Pasajes Aéreos + Importador Excel ----------
+function getFilteredFlights() {
+  const gf = document.getElementById('filter-flight-group').value;
+  const q = document.getElementById('filter-flight-search').value.trim().toLowerCase();
+  const map = Object.fromEntries(state.drivers.map(d => [d.id, d]));
+
+  return state.flights.filter((f) => {
+    const drv = map[f.driverId];
+    const grp = f.group || (drv ? drv.group : '');
+    if (gf !== 'all' && grp !== gf) return false;
+    if (q) {
+      const hay = `${drv ? drv.name : (f.driverName || '')} ${f.reservationCode}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderFlightsTable() {
+  const map = Object.fromEntries(state.drivers.map(d => [d.id, d]));
+  const rows = getFilteredFlights();
+  const tbody = document.querySelector('#flights-table tbody');
+  tbody.innerHTML = rows.length ? rows.map((f) => {
+    const drv = map[f.driverId];
+    const grp = f.group || (drv ? drv.group : '—');
+    const route = grp === 'Tocopilla' ? 'SCL ↔ ANF' : 'SCL ↔ CPO';
+    const name = drv ? drv.name : (f.driverName || 'Chofer');
+    return `
+      <tr>
+        <td><strong>${escapeHtml(grp)}</strong><br><small style="color:var(--muted)">${route}</small></td>
+        <td>${escapeHtml(name)}</td>
+        <td><span class="badge badge-blue">${escapeHtml(f.reservationCode || '—')}</span></td>
+        <td>${formatDateCL(f.outboundDate) || f.outboundDate || '—'} · ${f.outboundTime || ''}</td>
+        <td>${formatDateCL(f.returnDate) || f.returnDate || '—'} · ${f.returnTime || ''}</td>
+        <td>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button class="btn btn-outline btn-sm" data-edit-flight="${f.id}">Editar</button>
+            <button class="btn btn-danger-ghost btn-sm" data-del-flight="${f.id}">Eliminar</button>
+          </div>
+        </td>
+      </tr>
+    `;
+  }).join('') : `<tr><td colspan="6" style="text-align:center;color:var(--muted)">No hay pasajes registrados. Usa "+ Agregar Pasaje" o "Importar Excel (.xlsx)".</td></tr>`;
+}
+
+function openFlightModal(flight = null) {
+  const form = document.getElementById('form-flight');
+  form.reset();
+  document.getElementById('flt-id').value = flight ? flight.id : '';
+
+  const driverSel = document.getElementById('flt-driver');
+  // Si el chofer del pasaje no está en el listado (p. ej. quedó inactivo), lo agregamos para no perder la asignación.
+  if (flight && flight.driverId && !driverSel.querySelector(`option[value="${CSS.escape(flight.driverId)}"]`)) {
+    const drv = state.drivers.find(d => d.id === flight.driverId);
+    const opt = document.createElement('option');
+    opt.value = flight.driverId;
+    opt.textContent = drv ? `${drv.name} (${drv.group})` : (flight.driverName || 'Chofer');
+    driverSel.appendChild(opt);
+  }
+
+  if (flight) {
+    if (flight.driverId) driverSel.value = flight.driverId;
+    document.getElementById('flt-code').value = flight.reservationCode || '';
+    document.getElementById('flt-out-date').value = flight.outboundDate || '';
+    document.getElementById('flt-out-time').value = flight.outboundTime || '';
+    document.getElementById('flt-ret-date').value = flight.returnDate || '';
+    document.getElementById('flt-ret-time').value = flight.returnTime || '';
+    document.getElementById('modal-flight-title').textContent = 'Editar Pasaje Aéreo';
+    document.getElementById('btn-save-flight').textContent = 'Guardar Cambios';
+  } else {
+    document.getElementById('modal-flight-title').textContent = 'Registrar Pasaje Aéreo';
+    document.getElementById('btn-save-flight').textContent = 'Guardar Pasaje';
+  }
+
+  openModal('modal-flight');
+}
+
+document.getElementById('filter-flight-group').addEventListener('change', renderFlightsTable);
+document.getElementById('filter-flight-search').addEventListener('input', renderFlightsTable);
+document.getElementById('btn-add-flight').addEventListener('click', () => openFlightModal(null));
+document.getElementById('btn-export-flights-pdf').addEventListener('click', () => {
+  const map = Object.fromEntries(state.drivers.map(d => [d.id, d]));
+  generateFlightsPDF(getFilteredFlights(), map, document.getElementById('filter-flight-group').value);
+});
+
+// Importador Excel (.xlsx / .xls / .csv) inteligente con previsualización y mapeo
+let pendingImportState = null;
+
+document.getElementById('btn-import-excel').addEventListener('click', () => {
+  document.getElementById('input-import-excel').click();
+});
+
+function normText(s) {
+  return String(s || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .trim();
+}
+
+function detectGroupText(text, fallback = 'Grupo 1') {
+  const s = normText(text);
+  if (!s) return fallback;
+  if (s.includes('tocopilla') || s.includes('antofa') || /\banf\b/.test(s)) return 'Tocopilla';
+  if (/\bgrupo\s*1\b|\bg\s*1\b|\bturno\s*1\b/.test(s) || /\buno\b/.test(s) || s === '1') return 'Grupo 1';
+  if (/\bgrupo\s*2\b|\bg\s*2\b|\bturno\s*2\b/.test(s) || /\bdos\b/.test(s) || s === '2') return 'Grupo 2';
+  if (/\bgrupo\s*3\b|\bg\s*3\b|\bturno\s*3\b/.test(s) || /\btres\b/.test(s) || s === '3') return 'Grupo 3';
+  if (s.includes('1')) return 'Grupo 1';
+  if (s.includes('2')) return 'Grupo 2';
+  if (s.includes('3')) return 'Grupo 3';
+  return fallback;
+}
+
+function expandSheetMerges(sheet, rawRows) {
+  const merges = sheet['!merges'] || [];
+  for (const m of merges) {
+    const val = (rawRows[m.s.r] && rawRows[m.s.r][m.s.c] !== undefined) ? rawRows[m.s.r][m.s.c] : '';
+    if (val === '' || val === null || val === undefined) continue;
+    for (let r = m.s.r; r <= m.e.r; r++) {
+      if (!rawRows[r]) rawRows[r] = [];
+      for (let c = m.s.c; c <= m.e.c; c++) {
+        if (rawRows[r][c] === '' || rawRows[r][c] === undefined || rawRows[r][c] === null) {
+          rawRows[r][c] = val;
+        }
+      }
+    }
+  }
+  return rawRows;
+}
+
+const MONTHS_ES = {
+  ene: 1, enero: 1, feb: 2, febrero: 2, mar: 3, marzo: 3, abr: 4, abril: 4,
+  may: 5, mayo: 5, jun: 6, junio: 6, jul: 7, julio: 7, ago: 8, agosto: 8,
+  sep: 9, sept: 9, septiembre: 9, oct: 10, octubre: 10, nov: 11, noviembre: 11, dic: 12, diciembre: 12
+};
+
+function parseExcelDateVal(val) {
+  if (val === '' || val === null || val === undefined) return '';
+  if (typeof val === 'number' && val > 25000 && val < 80000 && typeof XLSX !== 'undefined' && XLSX.SSF) {
+    const d = XLSX.SSF.parse_date_code(val);
+    if (d && d.y && d.m && d.d) {
+      return `${d.y}-${String(d.m).padStart(2, '0')}-${String(d.d).padStart(2, '0')}`;
+    }
+  }
+  if (val instanceof Date && !isNaN(val)) {
+    return `${val.getFullYear()}-${String(val.getMonth() + 1).padStart(2, '0')}-${String(val.getDate()).padStart(2, '0')}`;
+  }
+  const s = String(val).trim();
+  if (!s) return '';
+  // YYYY-MM-DD
+  let m = s.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+  if (m) return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  // DD/MM/YYYY or DD-MM-YY
+  m = s.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{2,4})/);
+  if (m) {
+    const yr = m[3].length === 2 ? `20${m[3]}` : m[3];
+    return `${yr}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  }
+  // 15 dic 2026 or 15-dic
+  m = normText(s).match(/^(\d{1,2})\s*[-/\sde]+\s*([a-z]+)(?:\s*[-/\sde]+\s*(\d{2,4}))?/);
+  if (m && MONTHS_ES[m[2]]) {
+    const yr = m[3] ? (m[3].length === 2 ? `20${m[3]}` : m[3]) : String(new Date().getFullYear());
+    return `${yr}-${String(MONTHS_ES[m[2]]).padStart(2, '0')}-${m[1].padStart(2, '0')}`;
+  }
+  return s;
+}
+
+function parseExcelTimeVal(val) {
+  if (val === '' || val === null || val === undefined) return '';
+  if (typeof val === 'number') {
+    const frac = val % 1;
+    if (frac > 0 || val === 0) {
+      const totalMin = Math.round(frac * 24 * 60);
+      const hh = Math.floor(totalMin / 60) % 24;
+      const mm = totalMin % 60;
+      return `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    }
+  }
+  const s = String(val).trim();
+  const m = s.match(/(\d{1,2}):(\d{2})(?:\s*(am|pm))?/i);
+  if (!m) return '';
+  let hh = parseInt(m[1], 10);
+  const mm = m[2];
+  if (m[3]) {
+    if (m[3].toLowerCase() === 'pm' && hh < 12) hh += 12;
+    if (m[3].toLowerCase() === 'am' && hh === 12) hh = 0;
+  }
+  return `${String(hh).padStart(2, '0')}:${mm}`;
+}
+
+function autoDetectColumns(headerRow) {
+  const normCells = headerRow.map(normText);
+  const findCol = (regex, excludeRegex = null) =>
+    normCells.findIndex(c => c && regex.test(c) && (!excludeRegex || !excludeRegex.test(c)));
+
+  const name = findCol(/^(nombre|nombres|pasajero|chofer|conductor|trabajador|colaborador|personal)/) !== -1
+    ? findCol(/^(nombre|nombres|pasajero|chofer|conductor|trabajador|colaborador|personal)/)
+    : findCol(/nombre|pasajero|chofer|conductor|trabajador/);
+  const lastName = findCol(/apellido/);
+  const rut = findCol(/\brut\b|\brun\b|cedula|dni/);
+  const code = findCol(/reserva|codigo|cod\.?\s*res|pnr|localizador|boleto|ticket/);
+  const group = findCol(/grupo|faena|turno|obra/);
+  const direction = findCol(/tramo|trayecto|sentido|tipo|direccion|ruta/);
+  const outDate = findCol(/fecha.*ida|fecha.*sal|fecha.*sub|\bida\b|salida|subida/) !== -1
+    ? findCol(/fecha.*ida|fecha.*sal|fecha.*sub|\bida\b|salida|subida/)
+    : findCol(/^fecha$/);
+  const outTime = findCol(/hora.*ida|hora.*sal|hora.*sub/) !== -1
+    ? findCol(/hora.*ida|hora.*sal|hora.*sub/)
+    : findCol(/^hora$|horario/, /regreso|vuelta|retorno|bajada/);
+  const retDate = findCol(/regreso|vuelta|retorno|bajada/);
+  const retTime = findCol(/hora.*reg|hora.*vue|hora.*ret|hora.*baj/);
+
+  return { name, lastName, rut, code, group, direction, outDate, outTime, retDate, retTime };
+}
+
+function findHeaderRowIndex(rows) {
+  let bestIdx = -1;
+  let bestScore = 0;
+  const limit = Math.min(rows.length, 30);
+  for (let i = 0; i < limit; i++) {
+    const joined = rows[i].map(normText).join(' ');
+    if (!joined.trim()) continue;
+    let score = 0;
+    if (/nombre|pasajero|chofer|conductor|trabajador/.test(joined)) score += 3;
+    if (/reserva|codigo|pnr|localizador|boleto/.test(joined)) score += 2;
+    if (/\brut\b|\brun\b/.test(joined)) score += 2;
+    if (/fecha|ida|regreso|vuelta|salida|retorno|subida|bajada/.test(joined)) score += 2;
+    if (/hora|tramo|ruta|grupo/.test(joined)) score += 1;
+    if (score > bestScore) {
+      bestScore = score;
+      bestIdx = i;
+    }
+  }
+  return bestScore >= 2 ? bestIdx : -1;
+}
+
+function extractFlightsFromSheet(sheetCfg) {
+  const { rows, headerIdx, defaultGroup, map } = sheetCfg;
+  const startRow = headerIdx >= 0 ? headerIdx + 1 : 0;
+  let activeGroup = defaultGroup;
+  const rawItems = [];
+
+  for (let r = startRow; r < rows.length; r++) {
+    const row = rows[r];
+    if (!row || !row.length) continue;
+    const nonEmpty = row.map(c => String(c ?? '').trim()).filter(Boolean);
+    if (nonEmpty.length === 0) continue;
+
+    // Detectar fila separadora de sección (ej: "GRUPO 2", "TOCOPILLA")
+    if (nonEmpty.length <= 2) {
+      const maybeGrp = normText(nonEmpty[0]);
+      if (/^(grupo\s*[123]|tocopilla|antofagasta|chanaral)/.test(maybeGrp)) {
+        activeGroup = detectGroupText(nonEmpty[0], activeGroup);
+        continue;
+      }
+    }
+
+    const getCell = (idx) => (idx >= 0 && idx < row.length) ? row[idx] : '';
+    let nameVal = String(getCell(map.name) ?? '').trim();
+    const lastVal = String(getCell(map.lastName) ?? '').trim();
+    if (lastVal && nameVal && !nameVal.toLowerCase().includes(lastVal.toLowerCase())) {
+      nameVal = `${nameVal} ${lastVal}`.trim();
+    }
+    if (!nameVal && map.name < 0) nameVal = nonEmpty[0] || '';
+
+    const nName = normText(nameVal);
+    if (!nameVal || /^(nombre|pasajero|chofer|conductor|total|subtotal|grupo|fecha)/.test(nName)) continue;
+    if (/^\d+$/.test(nameVal) && nameVal.length < 5) continue;
+
+    const rutVal = map.rut >= 0 ? String(getCell(map.rut) ?? '').trim() : '';
+    const codeVal = map.code >= 0 ? String(getCell(map.code) ?? '').trim().toUpperCase() : '';
+    const grpVal = map.group >= 0 ? detectGroupText(String(getCell(map.group) ?? ''), activeGroup) : activeGroup;
+    const dirVal = map.direction >= 0 ? normText(String(getCell(map.direction) ?? '')) : '';
+
+    let outDate = parseExcelDateVal(getCell(map.outDate));
+    let outTime = parseExcelTimeVal(getCell(map.outTime));
+    let retDate = parseExcelDateVal(getCell(map.retDate));
+    let retTime = parseExcelTimeVal(getCell(map.retTime));
+
+    // Si la hoja tiene una fila por tramo (Ida/Subida vs Regreso/Vuelta/Bajada) sin columna retDate
+    const isReturnLeg = map.retDate < 0 && /(regreso|vuelta|retorno|bajada|cpo\s*[-–>]\s*scl|anf\s*[-–>]\s*scl)/.test(dirVal);
+    if (isReturnLeg) {
+      retDate = outDate;
+      retTime = outTime;
+      outDate = '';
+      outTime = '';
+    }
+
+    if (!codeVal && !outDate && !retDate) continue;
+
+    rawItems.push({
+      group: grpVal,
+      driverName: nameVal,
+      rut: rutVal ? formatRut(rutVal) : '',
+      reservationCode: codeVal,
+      outboundDate: outDate,
+      outboundTime: outTime,
+      returnDate: retDate,
+      returnTime: retTime
+    });
+  }
+
+  // Emparejar filas separadas de Ida y Regreso del mismo chofer/reserva
+  const merged = [];
+  for (const item of rawItems) {
+    const keyName = normText(item.driverName);
+    const existing = merged.find(m =>
+      normText(m.driverName) === keyName &&
+      (!item.reservationCode || !m.reservationCode || m.reservationCode === item.reservationCode) &&
+      ((!m.returnDate && item.returnDate && !item.outboundDate) || (!m.outboundDate && item.outboundDate && !item.returnDate))
+    );
+    if (existing) {
+      if (!existing.outboundDate && item.outboundDate) {
+        existing.outboundDate = item.outboundDate;
+        existing.outboundTime = existing.outboundTime || item.outboundTime;
+      }
+      if (!existing.returnDate && item.returnDate) {
+        existing.returnDate = item.returnDate;
+        existing.returnTime = existing.returnTime || item.returnTime;
+      }
+      if (!existing.reservationCode && item.reservationCode) existing.reservationCode = item.reservationCode;
+      if (!existing.rut && item.rut) existing.rut = item.rut;
+    } else {
+      merged.push(item);
+    }
+  }
+  return merged;
+}
+
+function renderImportModal() {
+  if (!pendingImportState) return;
+  const body = document.getElementById('imp-modal-body');
+  let totalFlights = 0;
+
+  const sheetsHtml = pendingImportState.sheets.map((s, sIdx) => {
+    const flights = s.enabled ? extractFlightsFromSheet(s) : [];
+    totalFlights += flights.length;
+    const headers = s.headerIdx >= 0 ? s.rows[s.headerIdx] : (s.rows[0] || []);
+    const colOpts = (selectedIdx) => {
+      let opts = `<option value="-1" ${selectedIdx < 0 ? 'selected' : ''}>(No usar)</option>`;
+      headers.forEach((h, i) => {
+        const lbl = String(h || '').trim() || `Columna ${i + 1}`;
+        opts += `<option value="${i}" ${selectedIdx === i ? 'selected' : ''}>${escapeHtml(lbl.slice(0, 28))}</option>`;
+      });
+      return opts;
+    };
+
+    const previewRows = flights.slice(0, 6).map(f => `
+      <tr>
+        <td><strong>${escapeHtml(f.group)}</strong></td>
+        <td>${escapeHtml(f.driverName)}${f.rut ? `<br><small style="color:var(--muted)">${escapeHtml(f.rut)}</small>` : ''}</td>
+        <td><span class="badge badge-blue">${escapeHtml(f.reservationCode || '—')}</span></td>
+        <td>${formatDateCL(f.outboundDate) || f.outboundDate || '—'} ${f.outboundTime}</td>
+        <td>${formatDateCL(f.returnDate) || f.returnDate || '—'} ${f.returnTime}</td>
+      </tr>
+    `).join('');
+
+    return `
+      <div class="imp-sheet-card" data-sheet-idx="${sIdx}">
+        <div class="imp-sheet-head">
+          <label class="imp-sheet-title">
+            <input type="checkbox" class="imp-sheet-toggle" data-sidx="${sIdx}" ${s.enabled ? 'checked' : ''} />
+            <span>Hoja: ${escapeHtml(s.sheetName)}</span>
+            <span class="badge ${flights.length ? 'badge-green' : 'badge-slate'}">${flights.length} pasajes</span>
+          </label>
+          <div style="display:flex;align-items:center;gap:8px;">
+            <small style="color:var(--muted)">Grupo por defecto:</small>
+            <select class="imp-sheet-group" data-sidx="${sIdx}" style="width:auto;padding:4px 8px;font-size:12.5px;">
+              ${ALL_GROUPS.map(g => `<option value="${g}" ${s.defaultGroup === g ? 'selected' : ''}>${g}</option>`).join('')}
+            </select>
+          </div>
+        </div>
+        ${s.enabled ? `
+          <div class="imp-map-grid">
+            <div class="field"><label>Chofer / Nombre</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="name">${colOpts(s.map.name)}</select></div>
+            <div class="field"><label>RUT (opcional)</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="rut">${colOpts(s.map.rut)}</select></div>
+            <div class="field"><label>N° Reserva</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="code">${colOpts(s.map.code)}</select></div>
+            <div class="field"><label>Fecha Ida</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="outDate">${colOpts(s.map.outDate)}</select></div>
+            <div class="field"><label>Hora Ida</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="outTime">${colOpts(s.map.outTime)}</select></div>
+            <div class="field"><label>Fecha Regreso</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="retDate">${colOpts(s.map.retDate)}</select></div>
+            <div class="field"><label>Hora Regreso</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="retTime">${colOpts(s.map.retTime)}</select></div>
+            <div class="field"><label>Grupo / Tramo</label><select class="imp-col-map" data-sidx="${sIdx}" data-key="group">${colOpts(s.map.group)}</select></div>
+          </div>
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Grupo</th><th>Chofer</th><th>Reserva</th><th>Ida</th><th>Regreso</th></tr></thead>
+              <tbody>${previewRows || '<tr><td colspan="5" style="text-align:center;color:var(--muted)">No se detectaron filas válidas. Ajusta el mapeo arriba.</td></tr>'}</tbody>
+            </table>
+            ${flights.length > 6 ? `<small style="color:var(--muted);display:block;margin-top:4px;">...y ${flights.length - 6} pasajes más en esta hoja.</small>` : ''}
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }).join('');
+
+  body.innerHTML = `
+    <div class="imp-summary">
+      <span>Se detectaron <strong>${totalFlights}</strong> pasajes en <strong>${pendingImportState.sheets.length}</strong> hoja(s). Revisa si las columnas coinciden:</span>
+      <label style="display:flex;align-items:center;gap:6px;cursor:pointer;">
+        <input type="checkbox" id="imp-skip-dupes" ${pendingImportState.skipDupes ? 'checked' : ''} />
+        <span>Evitar duplicados existentes</span>
+      </label>
+    </div>
+    ${sheetsHtml}
+  `;
+
+  document.getElementById('btn-confirm-import-excel').textContent = `Confirmar e Importar (${totalFlights})`;
+  document.getElementById('btn-confirm-import-excel').disabled = totalFlights === 0;
+}
+
+document.getElementById('imp-modal-body').addEventListener('change', (e) => {
+  if (!pendingImportState) return;
+  if (e.target.id === 'imp-skip-dupes') {
+    pendingImportState.skipDupes = e.target.checked;
+    return;
+  }
+  const sIdx = Number(e.target.dataset.sidx);
+  const sheet = pendingImportState.sheets[sIdx];
+  if (!sheet) return;
+  if (e.target.classList.contains('imp-sheet-toggle')) {
+    sheet.enabled = e.target.checked;
+  } else if (e.target.classList.contains('imp-sheet-group')) {
+    sheet.defaultGroup = e.target.value;
+  } else if (e.target.classList.contains('imp-col-map')) {
+    sheet.map[e.target.dataset.key] = Number(e.target.value);
+  }
+  renderImportModal();
+});
+
+document.getElementById('btn-confirm-import-excel').addEventListener('click', async () => {
+  if (!pendingImportState) return;
+  let importedCount = 0;
+  let skippedCount = 0;
+
+  for (const s of pendingImportState.sheets) {
+    if (!s.enabled) continue;
+    const items = extractFlightsFromSheet(s);
+    for (const item of items) {
+      let drv = state.drivers.find(d =>
+        (item.rut && cleanRut(d.rut) === cleanRut(item.rut)) ||
+        normText(d.name) === normText(item.driverName)
+      );
+
+      if (!drv) {
+        drv = {
+          id: crypto.randomUUID ? crypto.randomUUID() : `drv-${Date.now()}-${Math.random()}`,
+          createdAt: Date.now(),
+          name: item.driverName,
+          rut: item.rut || 'Por completar',
+          group: item.group,
+          faena: item.group === 'Tocopilla' ? 'Tocopilla' : 'Chañaral',
+          docs: {},
+          authStatus: 'authorized',
+          opStatus: 'working'
+        };
+        await dbPut('drivers', drv);
+        state.drivers.push(drv);
+      }
+
+      if (pendingImportState.skipDupes) {
+        const exists = state.flights.some(f =>
+          (f.driverId === drv.id || normText(f.driverName) === normText(item.driverName)) &&
+          (f.reservationCode || '') === item.reservationCode &&
+          (f.outboundDate || '') === item.outboundDate &&
+          (f.returnDate || '') === item.returnDate
+        );
+        if (exists) {
+          skippedCount++;
+          continue;
+        }
+      }
+
+      await dbPut('flights', {
+        id: crypto.randomUUID ? crypto.randomUUID() : `flt-${Date.now()}-${Math.random()}`,
+        driverId: drv.id,
+        driverName: item.driverName,
+        group: item.group,
+        reservationCode: item.reservationCode,
+        outboundDate: item.outboundDate,
+        outboundTime: item.outboundTime,
+        returnDate: item.returnDate,
+        returnTime: item.returnTime
+      });
+      importedCount++;
+    }
+  }
+
+  closeModal('modal-import-excel');
+  pendingImportState = null;
+  await refreshData();
+  showToast(skippedCount
+    ? `Importados ${importedCount} pasajes (${skippedCount} duplicados omitidos)`
+    : `Importados ${importedCount} pasajes desde Excel`);
+});
+
+document.getElementById('input-import-excel').addEventListener('change', async (e) => {
+  const file = e.target.files[0];
+  if (!file || typeof XLSX === 'undefined') return;
+  try {
+    const data = await file.arrayBuffer();
+    const wb = XLSX.read(data, { type: 'array', cellDates: false });
+    const sheets = [];
+
+    for (const sheetName of wb.SheetNames) {
+      const sheet = wb.Sheets[sheetName];
+      const rawRows = XLSX.utils.sheet_to_json(sheet, { header: 1, raw: true, defval: '' });
+      const rows = expandSheetMerges(sheet, rawRows);
+      if (!rows.some(r => r.some(c => String(c ?? '').trim() !== ''))) continue;
+
+      const headerIdx = findHeaderRowIndex(rows);
+      const map = headerIdx >= 0
+        ? autoDetectColumns(rows[headerIdx])
+        : { name: 0, lastName: -1, rut: -1, code: 1, group: -1, direction: -1, outDate: 2, outTime: -1, retDate: 3, retTime: -1 };
+
+      sheets.push({
+        sheetName,
+        rows,
+        headerIdx,
+        defaultGroup: detectGroupText(sheetName, 'Grupo 1'),
+        map,
+        enabled: true
+      });
+    }
+
+    e.target.value = '';
+    if (!sheets.length) {
+      showToast('El archivo Excel está vacío');
+      return;
+    }
+
+    pendingImportState = { fileName: file.name, sheets, skipDupes: true };
+    document.getElementById('imp-file-subtitle').textContent = file.name;
+    renderImportModal();
+    openModal('modal-import-excel');
+  } catch (err) {
+    console.error(err);
+    showToast('No se pudo leer el archivo Excel');
+  }
+});
+
+document.getElementById('form-flight').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const drvId = document.getElementById('flt-driver').value;
+  const drv = state.drivers.find(d => d.id === drvId);
+  const existingId = document.getElementById('flt-id').value;
+  const existing = existingId ? state.flights.find(f => f.id === existingId) : null;
+  await dbPut('flights', {
+    ...(existing || {}),
+    id: existingId || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+    driverId: drvId,
+    driverName: drv ? drv.name : '',
+    group: drv ? drv.group : 'Grupo 1',
+    reservationCode: document.getElementById('flt-code').value.trim().toUpperCase(),
+    outboundDate: document.getElementById('flt-out-date').value,
+    outboundTime: document.getElementById('flt-out-time').value,
+    returnDate: document.getElementById('flt-ret-date').value,
+    returnTime: document.getElementById('flt-ret-time').value
+  });
+  e.target.reset();
+  document.getElementById('flt-id').value = '';
+  closeModal('modal-flight');
+  await refreshData();
+  showToast(existingId ? 'Pasaje actualizado' : 'Pasaje guardado');
+});
+
+document.querySelector('#flights-table tbody').addEventListener('click', async (e) => {
+  const editBtn = e.target.closest('[data-edit-flight]');
+  if (editBtn) {
+    const flight = state.flights.find(f => f.id === editBtn.dataset.editFlight);
+    if (flight) openFlightModal(flight);
+    return;
+  }
+  const btn = e.target.closest('[data-del-flight]');
+  if (!btn) return;
+  await dbDelete('flights', btn.dataset.delFlight);
+  await refreshData();
+});
+
+// ---------- Tab Camiones (Operatividad y Mantenciones) ----------
+function renderTrucksGrid() {
+  const q = document.getElementById('filter-truck-search').value.trim().toLowerCase();
+  const list = state.trucks.filter(t => !q || `${t.code} ${t.plate}`.toLowerCase().includes(q));
+  const grid = document.getElementById('trucks-list');
+
+  if (!list.length) {
+    grid.innerHTML = `<div class="card" style="padding:32px;text-align:center;color:var(--muted)">No hay camiones registrados.</div>`;
+    return;
+  }
+
+  grid.innerHTML = list.map((t) => {
+    const lastM = t.maintenances && t.maintenances[0];
+    const nextDate = lastM ? addMonthsISO(lastM.date, 2) : '';
+    return `
+      <div class="truck-card">
+        <div class="truck-head">
+          <div>
+            <div class="truck-code">${escapeHtml(t.code)}</div>
+            <div class="truck-plate">${escapeHtml(t.plate)} · ${escapeHtml(t.type || 'Camión')}</div>
+          </div>
+          <button class="btn btn-outline btn-sm" data-trk-edit="${t.id}">Editar</button>
+        </div>
+        <div class="op-grid">
+          <div class="op-item"><span>SOAP</span>${expiryBadge(t.soapExpiry)}</div>
+          <div class="op-item"><span>Perm. Circ.</span>${expiryBadge(t.permitExpiry)}</div>
+          <div class="op-item"><span>Rev. Técnica</span>${expiryBadge(t.rtExpiry)}</div>
+        </div>
+        <div class="maint-box">
+          <div><strong>Última mantención:</strong> ${lastM ? `${formatDateCL(lastM.date)} — ${escapeHtml(lastM.description)}` : 'Sin registros'}</div>
+          <div style="margin-top:6px;"><strong>Próxima (+2 meses):</strong> ${nextDate ? expiryBadge(nextDate) : '—'}</div>
+        </div>
+        <div style="display:flex;justify-content:flex-end;gap:8px;">
+          <button class="btn btn-primary btn-sm" data-trk-maint="${t.id}">🔧 Ver / Agregar Mantención</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+document.getElementById('filter-truck-search').addEventListener('input', renderTrucksGrid);
+document.getElementById('btn-export-trucks-pdf').addEventListener('click', () => generateTrucksPDF(state.trucks));
+document.getElementById('btn-add-truck').addEventListener('click', () => {
+  document.getElementById('form-truck').reset();
+  document.getElementById('trk-id').value = '';
+  openModal('modal-truck');
+});
+
+document.getElementById('form-truck').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const id = document.getElementById('trk-id').value || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
+  const existing = state.trucks.find(t => t.id === id);
+  await dbPut('trucks', {
+    id,
+    code: document.getElementById('trk-code').value.trim().toUpperCase(),
+    plate: document.getElementById('trk-plate').value.trim().toUpperCase(),
+    type: document.getElementById('trk-type').value.trim(),
+    soapExpiry: document.getElementById('trk-soap').value,
+    permitExpiry: document.getElementById('trk-permit').value,
+    rtExpiry: document.getElementById('trk-rt').value,
+    maintenances: existing ? existing.maintenances : []
+  });
+  closeModal('modal-truck');
+  await refreshData();
+  showToast('Camión guardado');
+});
+
+document.getElementById('trucks-list').addEventListener('click', (e) => {
+  const editBtn = e.target.closest('[data-trk-edit]');
+  const maintBtn = e.target.closest('[data-trk-maint]');
+  if (editBtn) {
+    const t = state.trucks.find(x => x.id === editBtn.dataset.trkEdit);
+    if (!t) return;
+    document.getElementById('trk-id').value = t.id;
+    document.getElementById('trk-code').value = t.code;
+    document.getElementById('trk-plate').value = t.plate;
+    document.getElementById('trk-type').value = t.type || '';
+    document.getElementById('trk-soap').value = t.soapExpiry || '';
+    document.getElementById('trk-permit').value = t.permitExpiry || '';
+    document.getElementById('trk-rt').value = t.rtExpiry || '';
+    openModal('modal-truck');
+  } else if (maintBtn) {
+    const t = state.trucks.find(x => x.id === maintBtn.dataset.trkMaint);
+    if (t) openMaintModal(t);
+  }
+});
+
+function openMaintModal(truck) {
+  document.getElementById('modal-maint-title').textContent = `Mantenciones — ${truck.code} (${truck.plate})`;
+  const listHtml = (truck.maintenances || []).length
+    ? truck.maintenances.map(m => `
+        <div class="maint-box">
+          <strong>${formatDateCL(m.date)}</strong> (${escapeHtml(m.by || 'Encargado')}) — Próx: ${formatDateCL(addMonthsISO(m.date, 2))}
+          <div>${escapeHtml(m.description)}</div>
+        </div>
+      `).join('')
+    : '<p style="color:var(--muted)">Sin mantenciones registradas.</p>';
+
+  document.getElementById('modal-maint-body').innerHTML = `
+    <form id="form-modal-maint" class="form-section">
+      <h4>Agregar Nueva Mantención</h4>
+      <div class="grid-2">
+        <div class="field"><label>Fecha *</label><input type="date" id="mm-date" value="${todayISO()}" required /></div>
+        <div class="field"><label>Registrado por</label><input type="text" id="mm-by" placeholder="Ej: Hermano" /></div>
+      </div>
+      <div class="field" style="margin-top:10px;">
+        <label>Detalle del trabajo *</label>
+        <input type="text" id="mm-desc" placeholder="Ej: Cambio de aceite y filtros" required />
+      </div>
+      <div class="modal-footer"><button type="submit" class="btn btn-primary btn-sm">Guardar Mantención</button></div>
+    </form>
+    <h4>Historial</h4>
+    ${listHtml}
+  `;
+
+  document.getElementById('form-modal-maint').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    truck.maintenances = truck.maintenances || [];
+    truck.maintenances.unshift({
+      date: document.getElementById('mm-date').value,
+      description: document.getElementById('mm-desc').value.trim(),
+      by: document.getElementById('mm-by').value.trim() || 'Admin'
+    });
+    truck.maintenances.sort((a, b) => b.date.localeCompare(a.date));
+    await dbPut('trucks', truck);
+    await refreshData();
+    openMaintModal(truck);
+    showToast('Mantención agregada');
+  });
+
+  openModal('modal-maint');
+}
+
+// ---------- Modales y Configuración ----------
+function openModal(id) { document.getElementById(id).style.display = 'grid'; }
+function closeModal(id) { document.getElementById(id).style.display = 'none'; }
+
+document.querySelectorAll('[data-close-modal]').forEach((b) => {
+  b.addEventListener('click', () => closeModal(b.dataset.closeModal));
+});
+document.querySelectorAll('.modal-backdrop').forEach((bg) => {
+  bg.addEventListener('click', () => { bg.closest('.modal').style.display = 'none'; });
+});
+
+document.getElementById('btn-open-settings').addEventListener('click', () => {
+  const s = getSettings();
+  document.getElementById('cfg-pin-field').value = s.pinField;
+  document.getElementById('cfg-pin-admin').value = s.pinAdmin;
+  document.getElementById('cfg-auth-email').value = s.authEmail || '';
+  document.getElementById('cfg-g1-shift').value = s.groupShifts['Grupo 1'];
+  document.getElementById('cfg-g2-shift').value = s.groupShifts['Grupo 2'];
+  document.getElementById('cfg-g3-shift').value = s.groupShifts['Grupo 3'];
+  document.getElementById('cfg-toc-shift').value = s.groupShifts['Tocopilla'];
+  document.getElementById('cfg-firebase').value = s.firebaseConfig || '';
+  openModal('modal-settings');
+});
+
+document.getElementById('form-settings').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  firestoreDb = null;
+  saveSettings({
+    pinField: document.getElementById('cfg-pin-field').value.trim() || '1234',
+    pinAdmin: document.getElementById('cfg-pin-admin').value.trim() || '9999',
+    authEmail: document.getElementById('cfg-auth-email').value.trim(),
+    firebaseConfig: document.getElementById('cfg-firebase').value.trim(),
+    groupShifts: {
+      'Grupo 1': document.getElementById('cfg-g1-shift').value,
+      'Grupo 2': document.getElementById('cfg-g2-shift').value,
+      'Grupo 3': document.getElementById('cfg-g3-shift').value,
+      'Tocopilla': document.getElementById('cfg-toc-shift').value
+    }
+  });
+  closeModal('modal-settings');
+  await refreshData();
+  showToast(getCloudDb() ? 'Conectado a la nube (Firebase)' : 'Configuración guardada');
+});
+
+// ---------- Datos de Prueba ----------
+document.getElementById('btn-seed-demo').addEventListener('click', async () => {
+  const t1 = {
+    id: 'trk-110', code: 'CM-110', plate: 'LXHD-27', type: 'Camión Tolva',
+    soapExpiry: '2027-03-31', permitExpiry: '2027-03-31', rtExpiry: '2026-12-28',
+    maintenances: [{ date: '2026-10-15', description: 'Cambio aceite, filtros y frenos', by: 'Hermano' }]
+  };
+  const t2 = {
+    id: 'trk-112', code: 'CM-112', plate: 'PRKJ-88', type: 'Camión Tolva',
+    soapExpiry: '2027-03-31', permitExpiry: '2027-03-31', rtExpiry: '2027-04-15',
+    maintenances: [{ date: '2026-11-20', description: 'Mantención preventiva 2 meses', by: 'Taller Norte' }]
+  };
+  await Promise.all([dbPut('trucks', t1), dbPut('trucks', t2)]);
+
+  const d1 = {
+    id: 'drv-1', createdAt: Date.now(), name: 'Carlos Muñoz Soto', rut: '15.234.567-8',
+    phone: '+56 9 8765 4321', group: 'Grupo 1', truckId: 'trk-110', faena: 'Chañaral',
+    licenseExpiry: '2027-06-15', contractStart: '2026-12-01', contractEnd: '2027-01-05',
+    psychoExpiry: '2027-08-01', docs: {}, authStatus: 'authorized', opStatus: 'working'
+  };
+  const d2 = {
+    id: 'drv-2', createdAt: Date.now() - 1000, name: 'Luis Paredes Vega', rut: '16.890.123-4',
+    phone: '+56 9 7654 3210', group: 'Tocopilla', truckId: 'trk-112', faena: 'Tocopilla',
+    licenseExpiry: '2027-09-10', contractStart: '2026-12-10', contractEnd: '2027-04-10',
+    psychoExpiry: '2027-09-10', docs: {}, authStatus: 'pending', opStatus: 'off'
+  };
+  await Promise.all([dbPut('drivers', d1), dbPut('drivers', d2)]);
+
+  await dbPut('flights', {
+    id: 'flt-1', driverId: 'drv-1', driverName: 'Carlos Muñoz Soto', group: 'Grupo 1',
+    reservationCode: 'LA8492', outboundDate: '2026-12-15', outboundTime: '07:30',
+    returnDate: '2026-12-29', returnTime: '19:45'
+  });
+
+  await refreshData();
+  showToast('Datos de prueba cargados');
+});

@@ -1,0 +1,11 @@
+{
+  "name": "camiones-rosita",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "python3 -m http.server 8080 --bind 127.0.0.1",
+    "firebase:login": "npx --yes firebase-tools login",
+    "firebase:use": "npx --yes firebase-tools use --add",
+    "deploy": "npx --yes firebase-tools deploy --only hosting,firestore"
+  }
+}
