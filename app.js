@@ -392,9 +392,33 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
 });
 
 // ---------- Vista Terreno: Lista de Choferes + Nuevo/Editar ----------
+let driverFormOpen = false;
+let editingDriverId = null;
+
+function parkDriverForm() {
+  const form = document.getElementById('form-driver');
+  const list = document.getElementById('field-drivers-list');
+  if (form && list && form.parentElement === list) list.insertAdjacentElement('afterend', form);
+}
+
+function placeDriverForm() {
+  const form = document.getElementById('form-driver');
+  const list = document.getElementById('field-drivers-list');
+  if (!form || !list) return;
+  if (editingDriverId) {
+    const card = list.querySelector(`[data-driver-card="${CSS.escape(editingDriverId)}"]`);
+    if (card) card.insertAdjacentElement('afterend', form);
+    else list.prepend(form);
+  } else {
+    list.prepend(form);
+  }
+  form.style.display = 'block';
+}
+
 function renderFieldDrivers() {
   const container = document.getElementById('field-drivers-list');
   if (!container) return;
+  parkDriverForm();
   const q = document.getElementById('field-driver-search').value.trim().toLowerCase();
 
   const list = state.drivers.filter((d) => {
@@ -404,6 +428,7 @@ function renderFieldDrivers() {
 
   if (!list.length) {
     container.innerHTML = `<div class="card" style="padding:32px;text-align:center;color:var(--muted)">${q ? 'No hay choferes que coincidan con la búsqueda.' : 'Aún no hay choferes registrados. Usa "+ Ingresar Nuevo Chofer".'}</div>`;
+    if (driverFormOpen) placeDriverForm();
     return;
   }
 
@@ -411,7 +436,7 @@ function renderFieldDrivers() {
     const [opTxt, opCls] = OP_STATUS[d.opStatus] || OP_STATUS.working;
     const [auTxt, auCls] = AUTH_STATUS[d.authStatus] || AUTH_STATUS.pending;
     return `
-      <div class="submission-card">
+      <div class="submission-card" data-driver-card="${escapeHtml(d.id)}">
         <div class="sub-main">
           <div class="sub-title-row">
             <strong>${escapeHtml(d.name)}</strong>
@@ -430,6 +455,8 @@ function renderFieldDrivers() {
       </div>
     `;
   }).join('');
+
+  if (driverFormOpen) placeDriverForm();
 }
 
 function resetDriverForm() {
@@ -453,6 +480,8 @@ function resetDriverForm() {
 
 function openDriverForm(drv = null) {
   resetDriverForm();
+  driverFormOpen = true;
+  editingDriverId = drv ? drv.id : null;
   const form = document.getElementById('form-driver');
 
   if (drv) {
@@ -500,10 +529,14 @@ function openDriverForm(drv = null) {
   }
 
   form.style.display = 'block';
-  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  placeDriverForm();
+  form.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
 }
 
 function closeDriverForm() {
+  driverFormOpen = false;
+  editingDriverId = null;
+  parkDriverForm();
   document.getElementById('form-driver').style.display = 'none';
   resetDriverForm();
 }
