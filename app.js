@@ -407,7 +407,8 @@ const DOC_META = {
 };
 
 // Límite Firestore: 1 MB por campo (base64 ≈ +33%). Avisar si > 700 KB original.
-const MAX_FILE_SIZE = 700 * 1024; // 700 KB
+const MAX_FILE_SIZE = 700 * 1024; // 700 KB para PDFs (no se comprimen)
+const MAX_IMAGE_PRE_SIZE = 15 * 1024 * 1024; // 15 MB para imágenes originales (se comprimen)
 
 function readFileAsDataURL(file) {
   return new Promise((resolve, reject) => {
@@ -419,18 +420,20 @@ function readFileAsDataURL(file) {
 }
 
 async function processDocumentFile(file, key) {
-  // Validar tamaño antes de leer
-  if (file.size > MAX_FILE_SIZE) {
-    throw new Error(`El archivo supera ${Math.round(MAX_FILE_SIZE/1024)} KB. Firestore no permite guardar archivos tan grandes en un solo campo.`);
-  }
-
   const isPDF = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+
   if (isPDF) {
-    // PDF: leer directo como base64 (no se puede comprimir)
+    // PDF: no se comprime, validar tamaño original
+    if (file.size > MAX_FILE_SIZE) {
+      throw new Error(`El PDF supera ${Math.round(MAX_FILE_SIZE/1024)} KB. Firestore no permite archivos tan grandes.`);
+    }
     return await readFileAsDataURL(file);
   } else {
+    // Imagen: validar tamaño original razonable (15 MB), luego comprimir
+    if (file.size > MAX_IMAGE_PRE_SIZE) {
+      throw new Error(`La imagen supera ${Math.round(MAX_IMAGE_PRE_SIZE/1024/1024)} MB. Usa una foto más ligera.`);
+    }
     // Imagen: comprimir con alta calidad para documentos (carné, licencia, etc.)
-    // Estos necesitan legibilidad de texto pequeño
     const isDocPhoto = ['idFront', 'idBack', 'license', 'psycho'].includes(key);
     if (isDocPhoto) {
       return await compressImage(file, 1920, 0.88); // máx 1920px, calidad 88%
