@@ -287,11 +287,14 @@ async function refreshData() {
     syncCalendarFromCloud()
   ]);
   state.drivers = drivers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
-  state.trucks = trucks.sort((a, b) => a.code.localeCompare(b.code));
+  state.trucks = trucks.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
   state.flights = flights.sort((a, b) => (b.outboundDate || '').localeCompare(a.outboundDate || ''));
   populateSelectors();
   if (currentRole === 'admin') renderAdminAll();
-  if (currentRole === 'field') renderFieldDrivers();
+  if (currentRole === 'field') {
+    renderFieldDrivers();
+    renderFieldTrucks();
+  }
 }
 
 function populateSelectors() {
@@ -1751,6 +1754,7 @@ document.getElementById('form-truck').addEventListener('submit', async (e) => {
   e.preventDefault();
   const id = document.getElementById('trk-id').value || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()));
   const existing = state.trucks.find(t => t.id === id);
+  const previous = existing ? JSON.parse(JSON.stringify(existing)) : null;
   const trk = {
     id,
     code: document.getElementById('trk-code').value.trim().toUpperCase(),
@@ -1761,17 +1765,43 @@ document.getElementById('form-truck').addEventListener('submit', async (e) => {
     rtExpiry: document.getElementById('trk-rt').value,
     maintenances: existing ? existing.maintenances : []
   };
-  await dbPut('trucks', trk);
+
+  // Reflejar de inmediato en pantalla, sin esperar la nube
+  const applyTruck = (truck) => {
+    const idx = state.trucks.findIndex(t => t.id === truck.id);
+    if (idx >= 0) state.trucks[idx] = truck;
+    else state.trucks.push(truck);
+    state.trucks.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
+    renderTrucksGrid();
+    renderFieldTrucks();
+    populateSelectors();
+  };
+  applyTruck(trk);
   closeModal('modal-truck');
-  await refreshData();
+
+  try {
+    await dbPut('trucks', trk);
+  } catch (err) {
+    console.error(err);
+    state.trucks = state.trucks.filter(t => t.id !== trk.id);
+    if (previous) state.trucks.push(previous);
+    state.trucks.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
+    renderTrucksGrid();
+    renderFieldTrucks();
+    populateSelectors();
+    showToast('No se pudo guardar el camión. Revisa la conexión.');
+    return;
+  }
+
   showToast(`Camión ${trk.code} guardado`, {
     undo: async () => {
-      if (existing) await dbPut('trucks', existing);
+      if (previous) await dbPut('trucks', previous);
       else await dbDelete('trucks', trk.id);
       await refreshData();
-      showToast(existing ? 'Cambios del camión revertidos' : 'Alta de camión deshecha');
+      showToast(previous ? 'Cambios del camión revertidos' : 'Alta de camión deshecha');
     }
   });
+  await refreshData();
 });
 
 function handleTruckGridClick(e) {
