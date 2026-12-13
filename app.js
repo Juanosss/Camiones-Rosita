@@ -274,7 +274,6 @@ function populateSelectors() {
   const drvOpts = state.drivers.length
     ? state.drivers.filter(d => d.opStatus !== 'inactive').map(d => `<option value="${d.id}">${escapeHtml(d.name)} (${d.group})</option>`).join('')
     : '<option value="">No hay choferes registrados</option>';
-  document.getElementById('qs-driver').innerHTML = drvOpts;
   document.getElementById('flt-driver').innerHTML = drvOpts;
 }
 
@@ -320,7 +319,7 @@ document.querySelectorAll('[data-field-tab]').forEach((btn) => {
     document.querySelectorAll('[data-field-tab]').forEach(b => b.classList.remove('active'));
     btn.classList.add('active');
     const target = btn.dataset.fieldTab;
-    ['new-driver', 'driver-status', 'truck-maint'].forEach((t) => {
+    ['new-driver', 'truck-maint'].forEach((t) => {
       document.getElementById(`field-tab-${t}`).style.display = t === target ? 'block' : 'none';
     });
   });
@@ -341,10 +340,18 @@ document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
 });
 
 document.getElementById('btn-admin-new-driver').addEventListener('click', () => {
-  switchView('field');
-  document.querySelector('[data-field-tab="new-driver"]').click();
   openDriverForm(null);
+  const form = document.getElementById('form-driver');
+  document.getElementById('modal-driver-form-title').textContent = 'Nuevo Chofer';
+  document.getElementById('modal-driver-form-body').appendChild(form);
+  form.style.display = 'block';
+  openModal('modal-driver-form');
 });
+
+document.querySelectorAll('#modal-driver-form [data-close-modal]').forEach((b) => {
+  b.addEventListener('click', () => closeDriverForm());
+});
+document.querySelector('#modal-driver-form .modal-backdrop').addEventListener('click', () => closeDriverForm());
 
 // ---------- Lógica Formulario Nuevo Chofer ----------
 const rutInput = document.getElementById('drv-rut');
@@ -405,6 +412,9 @@ function placeDriverForm() {
   const form = document.getElementById('form-driver');
   const list = document.getElementById('field-drivers-list');
   if (!form || !list) return;
+  // Si el formulario está abierto en la ventana modal del admin, no moverlo.
+  const modalBody = document.getElementById('modal-driver-form-body');
+  if (modalBody && modalBody.contains(form)) return;
   if (editingDriverId) {
     const card = list.querySelector(`[data-driver-card="${CSS.escape(editingDriverId)}"]`);
     if (card) card.insertAdjacentElement('afterend', form);
@@ -447,6 +457,7 @@ function renderFieldDrivers() {
             <span>🪪 ${escapeHtml(d.rut)}</span>
             <span>👥 ${escapeHtml(d.group || '—')}</span>
             <span>🚛 ${escapeHtml(getTruckLabel(d.truckId))}</span>
+            ${statusRangeText(d) ? `<span>🗓️ ${escapeHtml(statusRangeText(d))}</span>` : ''}
           </div>
         </div>
         <div class="sub-actions">
@@ -476,6 +487,9 @@ function resetDriverForm() {
   document.getElementById('drv-status-section').style.display = 'none';
   document.getElementById('drv-op-status').value = 'working';
   document.getElementById('drv-auth-status').value = 'pending';
+  document.getElementById('drv-status-dates').style.display = 'none';
+  document.getElementById('drv-status-from').value = '';
+  document.getElementById('drv-status-to').value = '';
 }
 
 function openDriverForm(drv = null) {
@@ -501,6 +515,10 @@ function openDriverForm(drv = null) {
     document.getElementById('drv-status-section').style.display = 'block';
     document.getElementById('drv-op-status').value = drv.opStatus || 'working';
     document.getElementById('drv-auth-status').value = drv.authStatus || 'pending';
+    const needsDates = drv.opStatus === 'permit' || drv.opStatus === 'medical';
+    document.getElementById('drv-status-dates').style.display = needsDates ? 'grid' : 'none';
+    document.getElementById('drv-status-from').value = drv.statusFrom || '';
+    document.getElementById('drv-status-to').value = drv.statusTo || '';
 
     // Precargar camión asignado (por si el selector aún no lo incluye)
     const truckSel = document.getElementById('drv-truck');
@@ -536,14 +554,27 @@ function openDriverForm(drv = null) {
 function closeDriverForm() {
   driverFormOpen = false;
   editingDriverId = null;
-  parkDriverForm();
-  document.getElementById('form-driver').style.display = 'none';
+  const form = document.getElementById('form-driver');
+  const fieldList = document.getElementById('field-drivers-list');
+  const modalBody = document.getElementById('modal-driver-form-body');
+  if (modalBody && modalBody.contains(form)) {
+    if (fieldList) fieldList.insertAdjacentElement('afterend', form);
+  } else {
+    parkDriverForm();
+  }
+  form.style.display = 'none';
   resetDriverForm();
+  const modal = document.getElementById('modal-driver-form');
+  if (modal) modal.style.display = 'none';
 }
 
 document.getElementById('btn-field-new-driver').addEventListener('click', () => openDriverForm(null));
 document.getElementById('btn-cancel-driver').addEventListener('click', closeDriverForm);
 document.getElementById('field-driver-search').addEventListener('input', renderFieldDrivers);
+document.getElementById('drv-op-status').addEventListener('change', () => {
+  const show = document.getElementById('drv-op-status').value === 'permit' || document.getElementById('drv-op-status').value === 'medical';
+  document.getElementById('drv-status-dates').style.display = show ? 'grid' : 'none';
+});
 document.getElementById('field-drivers-list').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-field-edit]');
   if (!btn) return;
@@ -555,6 +586,8 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
   e.preventDefault();
   const existingId = document.getElementById('drv-id').value;
   const existing = existingId ? state.drivers.find(d => d.id === existingId) : null;
+  const opStatus = existing ? document.getElementById('drv-op-status').value : 'working';
+  const needsDates = opStatus === 'permit' || opStatus === 'medical';
   const driver = {
     ...(existing || {}),
     id: existingId || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
@@ -573,26 +606,14 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
     notes: document.getElementById('drv-notes').value.trim(),
     docs: { ...pendingDocs },
     authStatus: existing ? document.getElementById('drv-auth-status').value : 'pending',
-    opStatus: existing ? document.getElementById('drv-op-status').value : 'working'
+    opStatus,
+    statusFrom: needsDates ? document.getElementById('drv-status-from').value : '',
+    statusTo: needsDates ? document.getElementById('drv-status-to').value : ''
   };
   await dbPut('drivers', driver);
   closeDriverForm();
   await refreshData();
   showToast(existing ? `Ficha de ${driver.name} actualizada` : `Chofer ${driver.name} guardado y listo para PDF`);
-});
-
-document.getElementById('form-quick-status').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const id = document.getElementById('qs-driver').value;
-  const drv = state.drivers.find(d => d.id === id);
-  if (!drv) return;
-  drv.opStatus = document.getElementById('qs-status').value;
-  const note = document.getElementById('qs-note').value.trim();
-  if (note) drv.notes = note;
-  await dbPut('drivers', drv);
-  document.getElementById('qs-note').value = '';
-  await refreshData();
-  showToast(`Estado actualizado para ${drv.name}`);
 });
 
 document.getElementById('form-quick-maint').addEventListener('submit', async (e) => {
@@ -631,6 +652,14 @@ const AUTH_STATUS = {
 function getTruckLabel(truckId) {
   const t = state.trucks.find(x => x.id === truckId);
   return t ? `${t.code} (${t.plate})` : 'Sin camión';
+}
+
+function statusRangeText(d) {
+  if (!d || (d.opStatus !== 'permit' && d.opStatus !== 'medical')) return '';
+  if (!d.statusFrom && !d.statusTo) return '';
+  const from = d.statusFrom ? formatDateCL(d.statusFrom) : '—';
+  const to = d.statusTo ? formatDateCL(d.statusTo) : '—';
+  return `${from} → ${to}`;
 }
 
 function renderAdminAll() {
@@ -784,11 +813,7 @@ document.getElementById('btn-gen-14x7').addEventListener('click', () => {
 
 function renderOverviewTable() {
   const gf = document.getElementById('overview-group-filter').value;
-  const selectedStatuses = new Set(
-    Array.from(document.querySelectorAll('#overview-status-menu input[type="checkbox"]'))
-      .filter(cb => cb.checked)
-      .map(cb => cb.value)
-  );
+  const selectedStatuses = getCheckedStatuses('overview-status-menu');
   const tbody = document.querySelector('#overview-table tbody');
 
   const rows = state.drivers.filter((d) => {
@@ -805,7 +830,7 @@ function renderOverviewTable() {
         <td><strong>${d.group}</strong></td>
         <td>${escapeHtml(d.name)}<br><small style="color:var(--muted)">${escapeHtml(d.rut)}</small></td>
         <td>${escapeHtml(getTruckLabel(d.truckId))}</td>
-        <td><span class="badge ${opCls}">${opTxt}</span></td>
+        <td><span class="badge ${opCls}">${opTxt}</span>${statusRangeText(d) ? `<br><small style="color:var(--muted)">${escapeHtml(statusRangeText(d))}</small>` : ''}</td>
         <td><span class="badge ${auCls}">${auTxt}</span></td>
         <td>${expiryBadge(d.contractEnd, 'Cont: ')} ${expiryBadge(d.licenseExpiry, 'Lic: ')}</td>
       </tr>
@@ -815,56 +840,95 @@ function renderOverviewTable() {
 
 document.getElementById('overview-group-filter').addEventListener('change', renderOverviewTable);
 
-// Filtro de estados con checkboxes (Todos / Ninguno)
-function updateOverviewStatusLabel() {
-  const boxes = Array.from(document.querySelectorAll('#overview-status-menu input[type="checkbox"]'));
+// Filtros de estados con checkboxes (Todos / Ninguno)
+function getCheckedStatuses(menuId) {
+  return new Set(
+    Array.from(document.querySelectorAll(`#${menuId} input[type="checkbox"]`))
+      .filter(cb => cb.checked)
+      .map(cb => cb.value)
+  );
+}
+
+function updateStatusFilterLabel(menuId, toggleId) {
+  const boxes = Array.from(document.querySelectorAll(`#${menuId} input[type="checkbox"]`));
   const checked = boxes.filter(cb => cb.checked).length;
-  const label = document.getElementById('overview-status-toggle');
+  const label = document.getElementById(toggleId);
   if (!checked) label.textContent = 'Estados: Ninguno ▾';
   else if (checked === boxes.length) label.textContent = 'Estados: Todos ▾';
   else label.textContent = `Estados: ${checked}/${boxes.length} ▾`;
 }
 
-document.getElementById('overview-status-toggle').addEventListener('click', (e) => {
-  e.stopPropagation();
-  const menu = document.getElementById('overview-status-menu');
-  menu.style.display = menu.style.display === 'none' ? 'flex' : 'none';
-});
-
-document.getElementById('overview-status-all').addEventListener('click', () => {
-  document.querySelectorAll('#overview-status-menu input[type="checkbox"]').forEach(cb => { cb.checked = true; });
-  updateOverviewStatusLabel();
-  renderOverviewTable();
-});
-
-document.getElementById('overview-status-none').addEventListener('click', () => {
-  document.querySelectorAll('#overview-status-menu input[type="checkbox"]').forEach(cb => { cb.checked = false; });
-  updateOverviewStatusLabel();
-  renderOverviewTable();
-});
-
-document.querySelectorAll('#overview-status-menu input[type="checkbox"]').forEach((cb) => {
-  cb.addEventListener('change', () => {
-    updateOverviewStatusLabel();
-    renderOverviewTable();
+function closeStatusMenus(exceptMenuId = null) {
+  ['overview-status-menu', 'drivers-status-menu'].forEach((id) => {
+    if (id !== exceptMenuId) {
+      const menu = document.getElementById(id);
+      if (menu) menu.style.display = 'none';
+    }
   });
+}
+
+function setupStatusFilter({ menuId, toggleId, allId, noneId, onChange }) {
+  const menu = document.getElementById(menuId);
+  const boxes = Array.from(menu.querySelectorAll('input[type="checkbox"]'));
+
+  document.getElementById(toggleId).addEventListener('click', (e) => {
+    e.stopPropagation();
+    const willOpen = menu.style.display === 'none';
+    closeStatusMenus(willOpen ? menuId : null);
+    menu.style.display = willOpen ? 'flex' : 'none';
+  });
+
+  document.getElementById(allId).addEventListener('click', () => {
+    boxes.forEach(cb => { cb.checked = true; });
+    updateStatusFilterLabel(menuId, toggleId);
+    onChange();
+  });
+
+  document.getElementById(noneId).addEventListener('click', () => {
+    boxes.forEach(cb => { cb.checked = false; });
+    updateStatusFilterLabel(menuId, toggleId);
+    onChange();
+  });
+
+  boxes.forEach((cb) => {
+    cb.addEventListener('change', () => {
+      updateStatusFilterLabel(menuId, toggleId);
+      onChange();
+    });
+  });
+
+  menu.addEventListener('click', (e) => e.stopPropagation());
+}
+
+setupStatusFilter({
+  menuId: 'overview-status-menu',
+  toggleId: 'overview-status-toggle',
+  allId: 'overview-status-all',
+  noneId: 'overview-status-none',
+  onChange: renderOverviewTable
 });
 
-document.getElementById('overview-status-menu').addEventListener('click', (e) => e.stopPropagation());
-document.addEventListener('click', () => {
-  const menu = document.getElementById('overview-status-menu');
-  if (menu) menu.style.display = 'none';
+setupStatusFilter({
+  menuId: 'drivers-status-menu',
+  toggleId: 'drivers-status-toggle',
+  allId: 'drivers-status-all',
+  noneId: 'drivers-status-none',
+  onChange: renderDriversList
 });
+
+document.addEventListener('click', () => closeStatusMenus());
 
 // ---------- Tab Choferes e Ingresos (PDF) ----------
 function renderDriversList() {
   const q = document.getElementById('filter-drv-search').value.trim().toLowerCase();
   const gf = document.getElementById('filter-drv-group').value;
   const af = document.getElementById('filter-drv-auth').value;
+  const selectedStatuses = getCheckedStatuses('drivers-status-menu');
 
   const list = state.drivers.filter((d) => {
     if (gf !== 'all' && d.group !== gf) return false;
     if (af !== 'all' && d.authStatus !== af) return false;
+    if (!selectedStatuses.has(d.opStatus || 'working')) return false;
     if (q) {
       const hay = `${d.name} ${d.rut} ${getTruckLabel(d.truckId)}`.toLowerCase();
       if (!hay.includes(q)) return false;
@@ -898,6 +962,7 @@ function renderDriversList() {
             <span>🪪 ${escapeHtml(d.rut)}</span>
             <span>👥 ${d.group}</span>
             <span>🚛 ${escapeHtml(getTruckLabel(d.truckId))}</span>
+            ${statusRangeText(d) ? `<span>🗓️ ${escapeHtml(statusRangeText(d))}</span>` : ''}
           </div>
           <div class="doc-pills">${pills}</div>
         </div>
@@ -996,8 +1061,26 @@ function openDriverModal(drv) {
         <input type="date" id="md-license-exp" value="${drv.licenseExpiry || ''}" />
       </div>
     </div>
+    <div class="grid-2" id="md-status-dates" style="display: none; margin-top: 12px;">
+      <div class="field">
+        <label>Permiso / Licencia desde</label>
+        <input type="date" id="md-status-from" value="${drv.statusFrom || ''}" />
+      </div>
+      <div class="field">
+        <label>Permiso / Licencia hasta</label>
+        <input type="date" id="md-status-to" value="${drv.statusTo || ''}" />
+      </div>
+    </div>
     <div class="detail-photos">${photos || '<p style="color:var(--muted)">Sin documentos adjuntos aún.</p>'}</div>
   `;
+
+  const mdOpSelect = document.getElementById('md-op');
+  const mdStatusDates = document.getElementById('md-status-dates');
+  const toggleMdStatusDates = () => {
+    mdStatusDates.style.display = (mdOpSelect.value === 'permit' || mdOpSelect.value === 'medical') ? 'grid' : 'none';
+  };
+  mdOpSelect.addEventListener('change', toggleMdStatusDates);
+  toggleMdStatusDates();
 
   const footer = document.getElementById('modal-driver-footer');
   footer.innerHTML = '';
@@ -1017,6 +1100,9 @@ function openDriverModal(drv) {
   btnSave.onclick = async () => {
     drv.authStatus = document.getElementById('md-auth').value;
     drv.opStatus = document.getElementById('md-op').value;
+    const needsDates = drv.opStatus === 'permit' || drv.opStatus === 'medical';
+    drv.statusFrom = needsDates ? document.getElementById('md-status-from').value : '';
+    drv.statusTo = needsDates ? document.getElementById('md-status-to').value : '';
     drv.group = document.getElementById('md-group').value;
     drv.truckId = document.getElementById('md-truck').value;
     drv.contractEnd = document.getElementById('md-contract-end').value;
@@ -1041,7 +1127,7 @@ function getFilteredFlights() {
     const grp = f.group || (drv ? drv.group : '');
     if (gf !== 'all' && grp !== gf) return false;
     if (q) {
-      const hay = `${drv ? drv.name : (f.driverName || '')} ${f.reservationCode}`.toLowerCase();
+      const hay = `${drv ? drv.name : (f.driverName || '')} ${f.reservationCode} ${f.airline || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1061,7 +1147,7 @@ function renderFlightsTable() {
       <tr>
         <td><strong>${escapeHtml(grp)}</strong><br><small style="color:var(--muted)">${route}</small></td>
         <td>${escapeHtml(name)}</td>
-        <td><span class="badge badge-blue">${escapeHtml(f.reservationCode || '—')}</span></td>
+        <td><span class="badge badge-blue">${escapeHtml(f.reservationCode || '—')}</span>${f.airline ? `<br><small style="color:var(--muted)">✈️ ${escapeHtml(f.airline)}</small>` : ''}</td>
         <td>${formatDateCL(f.outboundDate) || f.outboundDate || '—'} · ${f.outboundTime || ''}</td>
         <td>${formatDateCL(f.returnDate) || f.returnDate || '—'} · ${f.returnTime || ''}</td>
         <td>
@@ -1092,6 +1178,7 @@ function openFlightModal(flight = null) {
 
   if (flight) {
     if (flight.driverId) driverSel.value = flight.driverId;
+    document.getElementById('flt-airline').value = flight.airline || '';
     document.getElementById('flt-code').value = flight.reservationCode || '';
     document.getElementById('flt-out-date').value = flight.outboundDate || '';
     document.getElementById('flt-out-time').value = flight.outboundTime || '';
@@ -1582,6 +1669,7 @@ document.getElementById('form-flight').addEventListener('submit', async (e) => {
     driverId: drvId,
     driverName: drv ? drv.name : '',
     group: drv ? drv.group : 'Grupo 1',
+    airline: document.getElementById('flt-airline').value,
     reservationCode: document.getElementById('flt-code').value.trim().toUpperCase(),
     outboundDate: document.getElementById('flt-out-date').value,
     outboundTime: document.getElementById('flt-out-time').value,

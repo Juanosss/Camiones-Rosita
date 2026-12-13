@@ -60,18 +60,12 @@
           </form>
         </div>
       </div>
-
-      <div class="sync-banner">
-        <span class="dot dot-local"></span>
-        <span>Modo local activo en este navegador. Puedes importar tu archivo <strong>PASAJES AVION.xlsx</strong> directo en la pestaña <strong>Pasajes</strong> o cargar datos de prueba en Administrador.</span>
-      </div>
     </main>
 
     <!-- VISTA 1: ACCESO ENCARGADOS (TERRENO) -->
     <main id="view-field" class="container" style="display: none;">
       <div class="tabs-bar">
         <button class="tab-btn active" data-field-tab="new-driver">👥 Choferes / Nuevo Ingreso</button>
-        <button class="tab-btn" data-field-tab="driver-status">🔄 Permiso / Licencia Médica</button>
         <button class="tab-btn" data-field-tab="truck-maint">🔧 Registrar Mantención</button>
       </div>
 
@@ -157,6 +151,16 @@
                   <option value="sent">Enviado a autorizar</option>
                   <option value="authorized">Autorizado</option>
                 </select>
+              </div>
+            </div>
+            <div class="grid-2" id="drv-status-dates" style="display: none; margin-top: 12px;">
+              <div class="field">
+                <label for="drv-status-from">Permiso / Licencia desde</label>
+                <input type="date" id="drv-status-from" />
+              </div>
+              <div class="field">
+                <label for="drv-status-to">Permiso / Licencia hasta</label>
+                <input type="date" id="drv-status-to" />
               </div>
             </div>
           </div>
@@ -267,42 +271,7 @@
         </form>
       </section>
 
-      <!-- Tab Terreno 2: Reportar Permiso / Licencia Médica -->
-      <section id="field-tab-driver-status" style="display: none;">
-        <div class="page-head">
-          <div>
-            <h2>Actualizar Estado de Chofer</h2>
-            <p>Marca rápidamente si un chofer pidió permiso, está con licencia médica, de bajada o trabajando.</p>
-          </div>
-        </div>
-        <form id="form-quick-status" class="card form-card">
-          <div class="grid-2">
-            <div class="field">
-              <label for="qs-driver">Seleccionar Chofer *</label>
-              <select id="qs-driver" required></select>
-            </div>
-            <div class="field">
-              <label for="qs-status">Nuevo Estado *</label>
-              <select id="qs-status" required>
-                <option value="working">Trabajando (En faena)</option>
-                <option value="off">De bajada (Descanso)</option>
-                <option value="permit">Permiso (Personal / Familiar)</option>
-                <option value="medical">Licencia médica</option>
-                <option value="inactive">Inactivo (Fin de ciclo / Otra faena)</option>
-              </select>
-            </div>
-          </div>
-          <div class="field" style="margin-top: 12px;">
-            <label for="qs-note">Motivo / Detalle (opcional)</label>
-            <input type="text" id="qs-note" placeholder="Ej: Permiso por fallecimiento de familiar, vuelve el lunes" />
-          </div>
-          <div class="form-footer">
-            <button type="submit" class="btn btn-primary">Actualizar Estado</button>
-          </div>
-        </form>
-      </section>
-
-      <!-- Tab Terreno 3: Registrar Mantención -->
+      <!-- Tab Terreno 2: Registrar Mantención -->
       <section id="field-tab-truck-maint" style="display: none;">
         <div class="page-head">
           <div>
@@ -448,6 +417,20 @@
               <option value="authorized">Autorizado</option>
             </select>
           </div>
+          <div class="status-filter" id="drivers-status-filter">
+            <button type="button" class="btn btn-outline btn-sm" id="drivers-status-toggle">Estados: Todos ▾</button>
+            <div class="status-filter-menu" id="drivers-status-menu" style="display: none;">
+              <div class="status-filter-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="drivers-status-all">Todos</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="drivers-status-none">Ninguno</button>
+              </div>
+              <label class="status-check"><input type="checkbox" value="working" checked /> ✓ Trabajando</label>
+              <label class="status-check"><input type="checkbox" value="off" checked /> De bajada</label>
+              <label class="status-check"><input type="checkbox" value="permit" checked /> Permiso</label>
+              <label class="status-check"><input type="checkbox" value="medical" checked /> Lic. Médica</label>
+              <label class="status-check"><input type="checkbox" value="inactive" checked /> Inactivo</label>
+            </div>
+          </div>
           <button class="btn btn-primary btn-sm" id="btn-admin-new-driver">+ Nuevo Chofer</button>
         </div>
 
@@ -521,6 +504,18 @@
       </div>
     </div>
 
+    <!-- MODAL: NUEVO CHOFER DESDE ADMIN -->
+    <div id="modal-driver-form" class="modal" style="display: none;">
+      <div class="modal-backdrop"></div>
+      <div class="modal-content card modal-lg">
+        <div class="modal-header">
+          <h3 id="modal-driver-form-title">Nuevo Chofer</h3>
+          <button class="btn-close" data-close-modal="modal-driver-form">✕</button>
+        </div>
+        <div id="modal-driver-form-body"></div>
+      </div>
+    </div>
+
     <!-- MODAL: AGREGAR / EDITAR PASAJE -->
     <div id="modal-flight" class="modal" style="display: none;">
       <div class="modal-backdrop"></div>
@@ -531,10 +526,20 @@
         </div>
         <form id="form-flight" class="modal-body">
           <input type="hidden" id="flt-id" />
-          <div class="grid-2">
+          <div class="grid-3">
             <div class="field">
               <label for="flt-driver">Chofer *</label>
               <select id="flt-driver" required></select>
+            </div>
+            <div class="field">
+              <label for="flt-airline">Aerolínea</label>
+              <select id="flt-airline">
+                <option value="">Seleccionar...</option>
+                <option value="LATAM Airlines">LATAM Airlines</option>
+                <option value="Sky Airline">Sky Airline</option>
+                <option value="JetSMART">JetSMART</option>
+                <option value="Otra">Otra</option>
+              </select>
             </div>
             <div class="field">
               <label for="flt-code">N° de Reserva *</label>
