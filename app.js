@@ -182,7 +182,7 @@ function escapeHtml(str) {
   return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function compressImage(file, maxW = 1920, quality = 0.85) {
+function compressImage(file, maxW = 1200, quality = 0.75) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -406,8 +406,8 @@ const DOC_META = {
   psycho: ['🩺', 'Psicosensotécnico', 'image/*']
 };
 
-// Límite Firestore: 1 MB por campo (base64 ≈ +33%). Avisar si > 700 KB original.
-const MAX_FILE_SIZE = 700 * 1024; // 700 KB para PDFs (no se comprimen)
+// Límite Firestore: ~1 MB por documento (base64 ≈ +33%). Los PDFs se limitan a 450 KB.
+const MAX_FILE_SIZE = 450 * 1024; // 450 KB para PDFs (base64 ocupa ~33% más)
 const MAX_IMAGE_PRE_SIZE = 15 * 1024 * 1024; // 15 MB para imágenes originales (se comprimen)
 
 function readFileAsDataURL(file) {
@@ -436,9 +436,10 @@ async function processDocumentFile(file, key) {
     // Imagen: comprimir con alta calidad para documentos (carné, licencia, etc.)
     const isDocPhoto = ['idFront', 'idBack', 'license', 'psycho'].includes(key);
     if (isDocPhoto) {
-      return await compressImage(file, 1920, 0.88); // máx 1920px, calidad 88%
+      // Documentos: un poco más de resolución para que el texto siga legible
+      return await compressImage(file, 1400, 0.78); // máx 1400px, calidad 78%
     }
-    return await compressImage(file); // default 1920px, 85%
+    return await compressImage(file); // default 1200px, 75%
   }
 }
 
@@ -697,6 +698,17 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
     statusFrom: needsDates ? document.getElementById('drv-status-from').value : '',
     statusTo: needsDates ? document.getElementById('drv-status-to').value : ''
   };
+  // Verificar que el documento completo quepa en el límite de Firestore (~1 MB)
+  const payloadBytes = new Blob([JSON.stringify(driver)]).size;
+  if (payloadBytes > 950 * 1024) {
+    showToast(
+      `La ficha pesa ${Math.round(payloadBytes/1024)} KB y Firestore permite ~1.000 KB. ` +
+      'Quita o reemplaza algún documento (sobre todo PDFs grandes) para poder guardar.',
+      { undo: () => {}, undoLabel: 'Entendido', duration: 10000 }
+    );
+    return;
+  }
+
   try {
     await dbPut('drivers', driver);
   } catch (err) {
