@@ -1236,15 +1236,19 @@ document.getElementById('drivers-list').addEventListener('click', async (e) => {
     const to = getSettings().authEmail || '';
     const sub = encodeURIComponent(`Autorización Ingreso - ${drv.name} (${drv.rut}) - ${getTruckLabel(drv.truckId)}`);
     const body = encodeURIComponent(
-      `Estimado/a,\n\nSolicito autorización de ingreso a faena para el conductor:\n\n` +
-      `- Nombre: ${drv.name}\n- RUT: ${drv.rut}\n- Grupo: ${drv.group}\n- Camión: ${getTruckLabel(drv.truckId)}\n\n` +
-      `Se adjunta PDF con cédula, licencia, certificado de antecedentes, hoja de vida, currículum y examen psicosensotécnico.\n\nSaludos.`
+      `Estimado/a,\n\nA continuación le envío la siguiente información para entrar a faena:\n\n` +
+      `Conductor: ${drv.name}\n` +
+      `RUT: ${drv.rut}\n` +
+      `Grupo: ${drv.group}\n` +
+      `Camión: ${getTruckLabel(drv.truckId)}\n\n` +
+      `Adjunto encontrará el PDF con cédula, licencia, certificado de antecedentes, hoja de vida, currículum y examen psicosensotécnico.\n\n` +
+      `Saludos.`
     );
     drv.authStatus = drv.authStatus === 'pending' ? 'sent' : drv.authStatus;
     await dbPut('drivers', drv);
     await refreshData();
     window.location.href = `mailto:${to}?subject=${sub}&body=${body}`;
-    showToast('Abriendo correo. Adjunta el PDF descargado.');
+    showToast('Abriendo correo. Descarga el PDF y adjúntalo manualmente.');
   } else if (act === 'view') {
     openAdminDriverForm(drv);
   }
