@@ -314,20 +314,75 @@ async function dbDelete(store, id) {
 }
 
 let flightsLoaded = false;
+const CACHE_TTL = 5 * 60 * 1000; // 5 minutos de caché local
+
+// Caché simple en localStorage para evitar re-leer de Firestore en cada acción
+function getCache(key) {
+  try {
+    const raw = localStorage.getItem('cr_cache_' + key);
+    if (!raw) return null;
+    const { data, ts } = JSON.parse(raw);
+    if (Date.now() - ts > CACHE_TTL) return null;
+    return data;
+  } catch { return null; }
+}
+function setCache(key, data) {
+  try { localStorage.setItem('cr_cache_' + key, JSON.stringify({ data, ts: Date.now() })); } catch {}
+}
+function clearCache(key) {
+  try { localStorage.removeItem('cr_cache_' + key); } catch {}
+}
+function clearAllCache() {
+  ['drivers', 'trucks', 'flights', 'calendar'].forEach(clearCache);
+}
 
 // Carga los pasajes solo cuando se necesitan (pestaña Pasajes, importar, etc.)
-// Evita leer 1.000+ documentos en cada inicio de sesión.
 async function loadFlightsIfNeeded(force = false) {
   if (flightsLoaded && !force) return;
-  const flights = await dbGetAll('flights');
+  const cached = force ? null : getCache('flights');
+  const flights = cached || await dbGetAll('flights');
+  if (!cached) setCache('flights', flights);
   state.flights = flights.sort((a, b) => (b.outboundDate || '').localeCompare(a.outboundDate || ''));
   flightsLoaded = true;
   if (currentRole === 'admin') renderFlightsTable();
 }
 
-async function refreshData() {
-  const tasks = [dbGetAll('drivers'), dbGetAll('trucks'), syncCalendarFromCloud()];
-  if (flightsLoaded) tasks.push(dbGetAll('flights'));
+// Refresco selectivo por colección (evita leer todo si solo cambió una cosa)
+async function refreshDrivers() {
+  const cached = getCache('drivers');
+  const drivers = cached || await dbGetAll('drivers');
+  if (!cached) setCache('drivers', drivers);
+  state.drivers = drivers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  populateSelectors();
+  if (currentRole === 'admin') renderDriversList();
+  if (currentRole === 'field') renderFieldDrivers();
+}
+
+async function refreshTrucks() {
+  const cached = getCache('trucks');
+  const trucks = cached || await dbGetAll('trucks');
+  if (!cached) setCache('trucks', trucks);
+  state.trucks = trucks.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
+  populateSelectors();
+  if (currentRole === 'admin') renderTrucksGrid();
+  if (currentRole === 'field') renderFieldTrucks();
+}
+
+async function refreshCalendar() {
+  await syncCalendarFromCloud();
+}
+
+async function refreshData(force = false) {
+  const tasks = [];
+  if (force || !getCache('drivers')) tasks.push(dbGetAll('drivers').then(d => { setCache('drivers', d); return d; }));
+  else tasks.push(Promise.resolve(getCache('drivers')));
+  if (force || !getCache('trucks')) tasks.push(dbGetAll('trucks').then(d => { setCache('trucks', d); return d; }));
+  else tasks.push(Promise.resolve(getCache('trucks')));
+  tasks.push(syncCalendarFromCloud());
+  if (flightsLoaded || force) {
+    if (force || !getCache('flights')) tasks.push(dbGetAll('flights').then(d => { setCache('flights', d); return d; }));
+    else tasks.push(Promise.resolve(getCache('flights')));
+  }
   const [drivers, trucks, , flights] = await Promise.all(tasks);
   state.drivers = drivers.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   state.trucks = trucks.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
@@ -338,6 +393,12 @@ async function refreshData() {
     renderFieldDrivers();
     renderFieldTrucks();
   }
+}
+
+// Invalidar caché de una colección tras escritura
+function invalidateCache(store) {
+  clearCache(store);
+  if (store === 'flights') flightsLoaded = false;
 }
 
 function populateSelectors() {
@@ -835,14 +896,16 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
     return;
   }
   closeDriverForm();
-  await refreshData();
+  invalidateCache('drivers');
+  await refreshDrivers();
   showToast(
     existing ? `Ficha de ${driver.name} actualizada` : `Chofer ${driver.name} guardado y listo para PDF`,
     {
       undo: async () => {
         if (existing) await dbPut('drivers', existing);
         else await dbDelete('drivers', driver.id);
-        await refreshData();
+        invalidateCache('drivers');
+        await refreshDrivers();
         showToast(existing ? 'Cambios revertidos' : 'Alta de chofer deshecha');
       }
     }
@@ -864,11 +927,13 @@ document.getElementById('form-quick-maint').addEventListener('submit', async (e)
   trk.maintenances.sort((a, b) => b.date.localeCompare(a.date));
   await dbPut('trucks', trk);
   document.getElementById('qm-desc').value = '';
-  await refreshData();
+  invalidateCache('trucks');
+  await refreshTrucks();
   showToast(`Mantención registrada en ${trk.code}`, {
     undo: async () => {
       await dbPut('trucks', before);
-      await refreshData();
+      invalidateCache('trucks');
+      await refreshTrucks();
       showToast('Mantención eliminada');
     }
   });
@@ -1246,7 +1311,8 @@ document.getElementById('drivers-list').addEventListener('click', async (e) => {
     );
     drv.authStatus = drv.authStatus === 'pending' ? 'sent' : drv.authStatus;
     await dbPut('drivers', drv);
-    await refreshData();
+    invalidateCache('drivers');
+    await refreshDrivers();
     window.location.href = `mailto:${to}?subject=${sub}&body=${body}`;
     showToast('Abriendo correo. Descarga el PDF y adjúntalo manualmente.');
   } else if (act === 'view') {
@@ -1269,11 +1335,13 @@ function openAdminDriverForm(drv = null) {
       if (!confirm(`¿Eliminar a ${drv.name}?`)) return;
       await dbDelete('drivers', drv.id);
       closeDriverForm();
-      await refreshData();
+      invalidateCache('drivers');
+      await refreshDrivers();
       showToast(`Chofer ${drv.name} eliminado`, {
         undo: async () => {
           await dbPut('drivers', drv);
-          await refreshData();
+          invalidateCache('drivers');
+          await refreshDrivers();
           showToast(`Chofer ${drv.name} restaurado`);
         }
       });
@@ -1778,7 +1846,8 @@ document.getElementById('btn-confirm-import-excel').addEventListener('click', as
 
   closeModal('modal-import-excel');
   pendingImportState = null;
-  await refreshData();
+  invalidateCache('flights');
+  await refreshData(true); // fuerza recarga completa tras importación masiva
   showToast(skippedCount
     ? `Importados ${importedCount} pasajes (${skippedCount} duplicados omitidos)`
     : `Importados ${importedCount} pasajes desde Excel`);
@@ -1853,12 +1922,14 @@ document.getElementById('form-flight').addEventListener('submit', async (e) => {
   e.target.reset();
   document.getElementById('flt-id').value = '';
   closeModal('modal-flight');
-  await refreshData();
+  invalidateCache('flights');
+  await loadFlightsIfNeeded(true);
   showToast(existing ? 'Pasaje actualizado' : 'Pasaje guardado', {
     undo: async () => {
       if (existing) await dbPut('flights', existing);
       else await dbDelete('flights', savedFlight.id);
-      await refreshData();
+      invalidateCache('flights');
+      await loadFlightsIfNeeded(true);
       showToast(existing ? 'Cambios del pasaje revertidos' : 'Pasaje deshecho');
     }
   });
@@ -1877,11 +1948,13 @@ document.querySelector('#flights-table tbody').addEventListener('click', async (
   if (!flight) return;
   if (!confirm(`¿Eliminar el pasaje ${flight.reservationCode || ''} de ${flight.driverName || 'este chofer'}?`)) return;
   await dbDelete('flights', flight.id);
-  await refreshData();
+  invalidateCache('flights');
+  await loadFlightsIfNeeded(true);
   showToast(`Pasaje ${flight.reservationCode || ''} eliminado`.replace(/\s+/g, ' ').trim(), {
     undo: async () => {
       await dbPut('flights', flight);
-      await refreshData();
+      invalidateCache('flights');
+      await loadFlightsIfNeeded(true);
       showToast('Pasaje restaurado');
     }
   });
@@ -2000,11 +2073,13 @@ document.getElementById('form-truck').addEventListener('submit', async (e) => {
     undo: async () => {
       if (previous) await dbPut('trucks', previous);
       else await dbDelete('trucks', trk.id);
-      await refreshData();
+      invalidateCache('trucks');
+      await refreshTrucks();
       showToast(previous ? 'Cambios del camión revertidos' : 'Alta de camión deshecha');
     }
   });
-  await refreshData();
+  invalidateCache('trucks');
+  await refreshTrucks();
 });
 
 async function deleteTruck(t) {
@@ -2029,11 +2104,13 @@ async function deleteTruck(t) {
   showToast(`Camión ${snapshot.code} eliminado`, {
     undo: async () => {
       await dbPut('trucks', snapshot);
-      await refreshData();
+      invalidateCache('trucks');
+      await refreshTrucks();
       showToast(`Camión ${snapshot.code} restaurado`);
     }
   });
-  await refreshData();
+  invalidateCache('trucks');
+  await refreshTrucks();
 }
 
 function handleTruckGridClick(e) {
@@ -2101,7 +2178,8 @@ function openMaintModal(truck) {
     });
     truck.maintenances.sort((a, b) => b.date.localeCompare(a.date));
     await dbPut('trucks', truck);
-    await refreshData();
+    invalidateCache('trucks');
+    await refreshTrucks();
     openMaintModal(truck);
     showToast('Mantención agregada');
   });
@@ -2148,8 +2226,9 @@ document.getElementById('form-settings').addEventListener('submit', async (e) =>
       'Tocopilla': document.getElementById('cfg-toc-shift').value
     }
   });
+  clearAllCache(); // cambia la conexión a Firebase → recarga todo
+  await refreshData(true);
   closeModal('modal-settings');
-  await refreshData();
   showToast(getCloudDb() ? 'Conectado a la nube (Firebase)' : 'Configuración guardada');
 });
 
@@ -2187,6 +2266,7 @@ document.getElementById('btn-seed-demo').addEventListener('click', async () => {
     returnDate: '2026-12-29', returnTime: '19:45'
   });
 
-  await refreshData();
+  clearAllCache();
+  await refreshData(true);
   showToast('Datos de prueba cargados');
 });
