@@ -393,14 +393,42 @@ rutInput.addEventListener('input', (e) => {
 });
 
 const DOC_META = {
-  idFront: ['🪪', 'Cédula (Frente)'],
-  idBack: ['🪪', 'Cédula (Reverso)'],
-  license: ['🚗', 'Licencia Conducir'],
-  background: ['📄', 'Cert. Antecedentes'],
-  drivingRecord: ['📑', 'Hoja de Vida Conductor'],
-  cv: ['📝', 'Currículum'],
-  psycho: ['🩺', 'Psicosensotécnico']
+  idFront: ['🪪', 'Cédula (Frente)', 'image/*'],
+  idBack: ['🪪', 'Cédula (Reverso)', 'image/*'],
+  license: ['🚗', 'Licencia Conducir', 'image/*'],
+  background: ['📄', 'Cert. Antecedentes', 'image/*,.pdf'],
+  drivingRecord: ['📑', 'Hoja de Vida Conductor', 'image/*,.pdf'],
+  cv: ['📝', 'Currículum', 'image/*,.pdf'],
+  psycho: ['🩺', 'Psicosensotécnico', 'image/*']
 };
+
+// Límite Firestore: 1 MB por campo (base64 ≈ +33%). Avisar si > 700 KB original.
+const MAX_FILE_SIZE = 700 * 1024; // 700 KB
+
+function readFileAsDataURL(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
+}
+
+async function processDocumentFile(file, key) {
+  // Validar tamaño antes de leer
+  if (file.size > MAX_FILE_SIZE) {
+    throw new Error(`El archivo supera ${Math.round(MAX_FILE_SIZE/1024)} KB. Firestore no permite guardar archivos tan grandes en un solo campo.`);
+  }
+
+  const isPDF = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+  if (isPDF) {
+    // PDF: leer directo como base64 (no se puede comprimir)
+    return await readFileAsDataURL(file);
+  } else {
+    // Imagen: comprimir
+    return await compressImage(file);
+  }
+}
 
 document.querySelectorAll('.photo-slot').forEach((slot) => {
   const key = slot.dataset.slot;
@@ -408,20 +436,39 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
   const preview = document.getElementById(`preview-${key}`);
   const removeBtn = slot.querySelector('.btn-remove-photo');
 
+  // Actualizar accept según DOC_META
+  const meta = DOC_META[key];
+  if (meta && meta[2]) input.accept = meta[2];
+
   slot.addEventListener('click', (e) => { if (e.target !== removeBtn) input.click(); });
   input.addEventListener('change', async (e) => {
     const file = e.target.files[0];
     if (!file) return;
-    pendingDocs[key] = await compressImage(file);
-    preview.innerHTML = `<img src="${pendingDocs[key]}" alt="${key}" />`;
-    removeBtn.style.display = 'block';
+    try {
+      pendingDocs[key] = await processDocumentFile(file, key);
+      const isPDF = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+      if (isPDF) {
+        preview.innerHTML = `<span class="photo-emoji">📄</span><strong>${file.name}</strong><span style="color:var(--green);font-size:11px;">PDF listo</span>`;
+      } else {
+        preview.innerHTML = `<img src="${pendingDocs[key]}" alt="${key}" />`;
+      }
+      removeBtn.style.display = 'block';
+    } catch (err) {
+      input.value = '';
+      showToast(`No se pudo adjuntar ${DOC_META[key]?.[1] || key}: ${err.message}`, {
+        undo: () => { /* no-op, solo cierra el toast */ },
+        undoLabel: 'Entendido',
+        duration: 6000
+      });
+    }
   });
   removeBtn.addEventListener('click', (e) => {
     e.stopPropagation();
     delete pendingDocs[key];
     input.value = '';
     removeBtn.style.display = 'none';
-    preview.innerHTML = `<span class="photo-emoji">${DOC_META[key][0]}</span><strong>${DOC_META[key][1]}</strong><span>Subir imagen</span>`;
+    const [emoji, label] = DOC_META[key] || ['📎', key];
+    preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir ${DOC_META[key]?.[2]?.includes('.pdf') ? 'archivo' : 'imagen'}</span>`;
   });
 });
 
@@ -637,7 +684,16 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
     statusFrom: needsDates ? document.getElementById('drv-status-from').value : '',
     statusTo: needsDates ? document.getElementById('drv-status-to').value : ''
   };
-  await dbPut('drivers', driver);
+  try {
+    await dbPut('drivers', driver);
+  } catch (err) {
+    console.error('Error guardando chofer:', err);
+    const msg = err.message?.includes('size') || err.message?.includes('quota') || err.message?.includes('too large')
+      ? 'El documento supera el límite de Firestore (1 MB por campo). Reduce el tamaño de los PDFs/imágenes.'
+      : `No se pudo guardar: ${err.message}`;
+    showToast(msg, { undo: () => {}, undoLabel: 'Entendido', duration: 8000 });
+    return;
+  }
   closeDriverForm();
   await refreshData();
   showToast(
