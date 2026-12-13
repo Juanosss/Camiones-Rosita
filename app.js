@@ -1707,7 +1707,8 @@ function truckCardHtml(t) {
         <div><strong>Última mantención:</strong> ${lastM ? `${formatDateCL(lastM.date)} — ${escapeHtml(lastM.description)}` : 'Sin registros'}</div>
         <div style="margin-top:6px;"><strong>Próxima (+2 meses):</strong> ${nextDate ? expiryBadge(nextDate) : '—'}</div>
       </div>
-      <div style="display:flex;justify-content:flex-end;gap:8px;">
+      <div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;">
+        <button class="btn btn-danger-ghost btn-sm" data-trk-del="${t.id}">Eliminar</button>
         <button class="btn btn-primary btn-sm" data-trk-maint="${t.id}">🔧 Ver / Agregar Mantención</button>
       </div>
     </div>
@@ -1804,10 +1805,43 @@ document.getElementById('form-truck').addEventListener('submit', async (e) => {
   await refreshData();
 });
 
+async function deleteTruck(t) {
+  if (!confirm(`¿Eliminar el camión ${t.code} (${t.plate})?`)) return;
+  const snapshot = JSON.parse(JSON.stringify(t));
+  state.trucks = state.trucks.filter(x => x.id !== snapshot.id);
+  renderTrucksGrid();
+  renderFieldTrucks();
+  populateSelectors();
+  try {
+    await dbDelete('trucks', snapshot.id);
+  } catch (err) {
+    console.error(err);
+    state.trucks.push(snapshot);
+    state.trucks.sort((a, b) => String(a.code || '').localeCompare(String(b.code || '')));
+    renderTrucksGrid();
+    renderFieldTrucks();
+    populateSelectors();
+    showToast('No se pudo eliminar el camión. Revisa la conexión.');
+    return;
+  }
+  showToast(`Camión ${snapshot.code} eliminado`, {
+    undo: async () => {
+      await dbPut('trucks', snapshot);
+      await refreshData();
+      showToast(`Camión ${snapshot.code} restaurado`);
+    }
+  });
+  await refreshData();
+}
+
 function handleTruckGridClick(e) {
+  const delBtn = e.target.closest('[data-trk-del]');
   const editBtn = e.target.closest('[data-trk-edit]');
   const maintBtn = e.target.closest('[data-trk-maint]');
-  if (editBtn) {
+  if (delBtn) {
+    const t = state.trucks.find(x => x.id === delBtn.dataset.trkDel);
+    if (t) deleteTruck(t);
+  } else if (editBtn) {
     const t = state.trucks.find(x => x.id === editBtn.dataset.trkEdit);
     if (!t) return;
     document.getElementById('trk-id').value = t.id;
