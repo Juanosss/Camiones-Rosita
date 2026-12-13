@@ -1,0 +1,19 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    // Acceso abierto temporal (igual que Firestore en esta versión).
+    // Limita a 25 MB por archivo y solo imágenes/PDF/documentos.
+    match /drivers/{driverId}/{fileName} {
+      allow read: if true;
+      allow write: if request.resource.size < 25 * 1024 * 1024
+        && (request.resource.contentType.matches('image/.*')
+          || request.resource.contentType.matches('application/pdf')
+          || request.resource.contentType.matches('application/.*')
+          || request.resource.contentType.matches('text/.*'));
+    }
+    match /{allPaths=**} {
+      allow read: if true;
+      allow write: if false;
+    }
+  }
+}

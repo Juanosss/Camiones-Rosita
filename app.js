@@ -35,6 +35,7 @@ const DEFAULT_SETTINGS = {
 
 let currentRole = null;
 let pendingDocs = {};
+let docsOwnerId = null;
 let state = { drivers: [], trucks: [], flights: [] };
 
 // ---------- Utilidades de Fechas y RUT ----------
@@ -222,6 +223,34 @@ function getCloudDb() {
   } catch {
     return null;
   }
+}
+
+// ---------- Firebase Storage (archivos y fotos) ----------
+let storageService = null;
+
+function getStorageService() {
+  if (storageService) return storageService;
+  if (typeof firebase === 'undefined' || !firebase.storage) return null;
+  const raw = (getSettings().firebaseConfig || '').trim();
+  try {
+    const cfg = raw ? JSON.parse(raw) : DEFAULT_FIREBASE_CONFIG;
+    if (!firebase.apps.length) firebase.initializeApp(cfg);
+    storageService = firebase.storage();
+    return storageService;
+  } catch {
+    return null;
+  }
+}
+
+// Sube un archivo a Storage y devuelve su URL de descarga
+async function uploadDocumentToStorage(file, key, ownerId) {
+  const storage = getStorageService();
+  if (!storage) throw new Error('Storage no disponible');
+  const safeName = (file.name || 'archivo').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const path = `drivers/${ownerId || 'nuevo'}/${key}-${Date.now()}-${safeName}`;
+  const ref = storage.ref(path);
+  await ref.put(file);
+  return await ref.getDownloadURL();
 }
 
 function openDB() {
@@ -414,16 +443,27 @@ function isCompressibleImage(file) {
 // Devuelve el HTML de vista previa de un documento ya guardado (imagen o archivo)
 function docPreviewHtml(key, src) {
   const [emoji, label] = DOC_META[key] || ['📎', key];
-  if (src && String(src).startsWith('data:image/')) {
-    return `<img src="${src}" alt="${key}" />`;
+  const str = String(src || '');
+  const isHttp = /^https?:/i.test(str);
+  const isDataImage = str.startsWith('data:image/');
+  const fileName = isHttp ? str.split('?')[0] : '';
+  const isImageUrl = isHttp && /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(fileName);
+
+  if (isDataImage || isImageUrl) {
+    return `<img src="${str}" alt="${key}" />`;
   }
-  if (src && String(src).startsWith('data:')) {
-    const mime = String(src).slice(5, String(src).indexOf(';')) || 'archivo';
-    const ext = /pdf/i.test(mime) ? 'PDF' : /word|doc/i.test(mime) ? 'DOC' : /sheet|excel|csv/i.test(mime) ? 'XLS' : 'ARCHIVO';
-    const icon = ext === 'PDF' ? '📄' : ext === 'DOC' ? '📝' : ext === 'XLS' ? '📊' : '📎';
-    return `<span class="photo-emoji">${icon}</span><strong>${label}</strong><span style="color:var(--green);font-size:11px;">${ext} adjunto</span>`;
+  let ext = 'ARCHIVO';
+  if (isHttp) {
+    ext = (fileName.split('.').pop() || 'archivo').toUpperCase();
+  } else if (str.startsWith('data:')) {
+    const mime = str.slice(5, str.indexOf(';')) || 'archivo';
+    ext = /pdf/i.test(mime) ? 'PDF' : /word|doc/i.test(mime) ? 'DOC' : /sheet|excel|csv/i.test(mime) ? 'XLS' : 'ARCHIVO';
+  } else if (str) {
+    ext = (str.split('.').pop() || 'archivo').toUpperCase();
   }
-  return `<img src="${src}" alt="${key}" />`;
+  const icon = ext === 'PDF' ? '📄' : ext === 'DOC' || ext === 'DOCX' ? '📝' : /^XLS|CSV/.test(ext) ? '📊' : '📎';
+  const link = isHttp ? `<a href="${str}" target="_blank" rel="noopener" style="font-size:11px;color:var(--primary);text-decoration:underline;">Abrir</a>` : '';
+  return `<span class="photo-emoji">${icon}</span><strong>${label}</strong><span style="color:var(--green);font-size:11px;">${ext} adjunto ${link}</span>`;
 }
 
 // Límite Firestore: ~1 MB por documento (base64 ≈ +33%). Los PDFs se limitan a 450 KB.
@@ -440,6 +480,21 @@ function readFileAsDataURL(file) {
 }
 
 async function processDocumentFile(file, key) {
+  // 1) Intentar subir a Firebase Storage (alta resolución, sin límite de 1 MB)
+  const storage = getStorageService();
+  if (storage) {
+    if (file.size > 25 * 1024 * 1024) {
+      throw new Error('El archivo supera 25 MB. Comprime el PDF o usa una foto más liviana.');
+    }
+    try {
+      return await uploadDocumentToStorage(file, key, docsOwnerId);
+    } catch (err) {
+      console.warn('No se pudo subir a Storage, se usará respaldo en Firestore:', err);
+      showToast('Storage no disponible: el archivo se guardará comprimido en la base.', { duration: 5000 });
+    }
+  }
+
+  // 2) Respaldo: guardar dentro de Firestore (comprimido / límite 1 MB)
   // Imágenes (JPG/PNG/WebP, etc.): se comprimen
   if (isCompressibleImage(file)) {
     if (file.size > MAX_IMAGE_PRE_SIZE) {
@@ -588,6 +643,7 @@ function resetDriverForm() {
   form.reset();
   document.getElementById('drv-id').value = '';
   pendingDocs = {};
+  docsOwnerId = crypto.randomUUID ? crypto.randomUUID() : String(Date.now());
   rutFeedback.textContent = '';
   Object.entries(DOC_META).forEach(([key, [emoji, label]]) => {
     const input = document.getElementById(`photo-${key}`);
@@ -609,6 +665,7 @@ function openDriverForm(drv = null) {
   resetDriverForm();
   driverFormOpen = true;
   editingDriverId = drv ? drv.id : null;
+  if (drv) docsOwnerId = drv.id;
   const form = document.getElementById('form-driver');
 
   if (drv) {
