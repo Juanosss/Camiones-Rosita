@@ -442,4 +442,134 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 .status-check:hover { background: rgba(15, 23, 42, 0.05); }
 .status-check input { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
 
+/* =========================================
+   RESPONSIVE / MOBILE (añadido al final)
+   ========================================= */
+
+@media (max-width: 900px) {
+  .container { padding: 16px 12px 100px; }
+  .topbar { padding: 12px 14px; }
+  .topbar h1 { font-size: 15px; }
+  .brand-sub { display: none; }
+  .brand-icon { width: 34px; height: 34px; font-size: 18px; }
+  .tabs-bar { gap: 6px; padding-bottom: 8px; }
+  .tab-btn { padding: 8px 12px; font-size: 12.5px; }
+  .grid-2, .grid-3 { grid-template-columns: 1fr; }
+  .form-card { padding: 16px; }
+  .photo-grid-6 { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 8px; }
+  .photo-slot { min-height: 110px; }
+  .photo-placeholder img { height: 110px; }
+  .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .data-table { font-size: 12px; min-width: 700px; }
+  .data-table th, .data-table td { padding: 8px 10px; }
+  .groups-grid { grid-template-columns: 1fr; }
+  .trucks-grid { grid-template-columns: 1fr; }
+  .modal-content { padding: 16px; max-height: 95vh; }
+  .imp-map-grid { grid-template-columns: 1fr; }
+}
+
+@media (max-width: 640px) {
+  /* Login */
+  .role-cards { grid-template-columns: 1fr; }
+  .login-header h2 { font-size: 22px; }
+  .login-form .input-row { flex-direction: column; gap: 6px; }
+  .login-form .input-row input { flex: 1; }
+  .login-form .input-row button { width: 100%; }
+
+  /* Topbar & tabs */
+  .topbar { flex-wrap: wrap; gap: 8px; }
+  .topbar-actions { width: 100%; justify-content: flex-end; order: 3; }
+  .tabs-bar { justify-content: flex-start; overflow-x: auto; flex-wrap: nowrap; padding-bottom: 12px; }
+  .tab-btn { white-space: nowrap; flex-shrink: 0; padding: 8px 14px; }
+
+  /* Forms */
+  .form-section { margin-bottom: 16px; padding-bottom: 14px; }
+  .field label { font-size: 12px; }
+  input, select, textarea { font-size: 16px; padding: 11px 12px; } /* 16px evita zoom en iOS */
+  .btn { width: 100%; }
+  .btn-sm { width: 100%; }
+  .form-footer { flex-direction: column; gap: 8px; }
+  .form-footer .btn { width: 100%; }
+
+  /* Cards / Lists */
+  .submission-card { flex-direction: column; align-items: flex-start; padding: 14px; }
+  .sub-title-row { flex-wrap: wrap; }
+  .sub-meta { flex-direction: column; gap: 4px; }
+  .sub-actions { width: 100%; justify-content: flex-start; }
+  .sub-actions .btn { flex: 1; min-width: 0; }
+
+  /* Tables → cards on very small */
+  .table-wrap { margin: 0 -12px; padding: 0 12px; }
+  .filter-inline { width: 100%; }
+  .filter-inline select { width: 100%; }
+  .section-header-row { flex-direction: column; align-items: flex-start; gap: 10px; }
+
+  /* Truck cards */
+  .truck-card { padding: 14px; }
+  .op-grid { grid-template-columns: 1fr 1fr; gap: 6px; font-size: 11px; }
+  .truck-head { flex-wrap: wrap; gap: 8px; }
+  .truck-code { font-size: 16px; }
+
+  /* Modals */
+  .modal { padding: 10px; }
+  .modal-content { padding: 14px; border-radius: 12px; }
+  .modal-lg, .modal-sm { max-width: 100%; }
+  .modal-header { flex-wrap: wrap; gap: 8px; }
+  .modal-footer { flex-direction: column-reverse; gap: 8px; }
+  .modal-footer .btn { width: 100%; }
+
+  /* Toast */
+  .toast { left: 10px; right: 10px; bottom: 10px; max-width: none; padding: 12px 14px; }
+  .toast-msg { font-size: 13px; line-height: 1.4; }
+  .toast-undo { font-size: 12px; padding: 7px 12px; }
+
+  /* Calendar */
+  .cal-table th:first-child, .cal-table td:first-child { min-width: 110px; font-size: 11px; }
+  .cal-table th, .cal-table td { padding: 4px 3px; font-size: 10.5px; min-width: 26px; }
+  .cal-cell { padding: 6px 2px; }
+
+  /* Status filter dropdown */
+  .status-filter-menu { right: -40px; min-width: 240px; }
+  .status-check { font-size: 13.5px; padding: 8px 10px; }
+
+  /* Import preview */
+  .imp-sheet-title { font-size: 13.5px; }
+  .imp-map-grid { grid-template-columns: 1fr; }
+
+  /* Detail photos */
+  .detail-photos { grid-template-columns: 1fr; }
+  .detail-photo-box img { height: 180px; }
+
+  /* Page head */
+  .page-head { flex-direction: column; align-items: flex-start; gap: 10px; }
+  .page-head h2 { font-size: 19px; }
+  .admin-head-actions { width: 100%; flex-wrap: wrap; }
+  .admin-head-actions .btn { flex: 1; min-width: 0; }
+}
+
+@media (max-width: 480px) {
+  .container { padding: 12px 10px 90px; }
+  .card { border-radius: 10px; }
+  .form-card { padding: 14px; }
+  .brand-icon { width: 30px; height: 30px; font-size: 16px; }
+  .topbar h1 { font-size: 14px; }
+  .tab-btn { padding: 7px 10px; font-size: 11.5px; }
+  .role-card { padding: 18px; }
+  .role-icon { width: 42px; height: 42px; font-size: 20px; }
+  .role-card h3 { font-size: 16px; }
+  .role-card p { font-size: 13px; }
+  .grid-2, .grid-3 { gap: 10px; }
+  .field label { font-size: 11.5px; }
+  input, select, textarea { padding: 10px 11px; font-size: 16px; }
+  .photo-grid-6 { grid-template-columns: 1fr 1fr; gap: 6px; }
+  .photo-slot { min-height: 90px; }
+  .photo-placeholder img { height: 90px; }
+  .photo-emoji { font-size: 20px; }
+  .photo-placeholder strong { font-size: 11px; }
+  .photo-placeholder span { font-size: 10px; }
+  .op-grid { grid-template-columns: 1fr; }
+  .toast { bottom: 8px; left: 8px; right: 8px; font-size: 12.5px; }
+  .status-filter-menu { right: -60px; min-width: 260px; }
+}
+
 
