@@ -483,14 +483,6 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
     preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir ${DOC_META[key]?.[2]?.includes('.pdf') ? 'archivo' : 'imagen'}</span>`;
   });
 
-  // Botón "📷 Cámara" -> abre selector nativo con capture=environment
-  const cameraBtn = slot.querySelector('[data-camera-for]');
-  if (cameraBtn) {
-    cameraBtn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      input.click();
-    });
-  }
 });
 
 // ---------- Vista Terreno: Lista de Choferes + Nuevo/Editar ----------
