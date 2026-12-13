@@ -70,7 +70,7 @@
     <!-- VISTA 1: ACCESO ENCARGADOS (TERRENO) -->
     <main id="view-field" class="container" style="display: none;">
       <div class="tabs-bar">
-        <button class="tab-btn active" data-field-tab="new-driver">➕ Nuevo Ingreso Chofer</button>
+        <button class="tab-btn active" data-field-tab="new-driver">👥 Choferes / Nuevo Ingreso</button>
         <button class="tab-btn" data-field-tab="driver-status">🔄 Permiso / Licencia Médica</button>
         <button class="tab-btn" data-field-tab="truck-maint">🔧 Registrar Mantención</button>
       </div>
@@ -79,12 +79,26 @@
       <section id="field-tab-new-driver">
         <div class="page-head">
           <div>
-            <h2>Ingreso de Nuevo Conductor</h2>
-            <p>Sube los datos y fotos de los documentos para dejar la carpeta lista para autorización y PDF.</p>
+            <h2>Conductores</h2>
+            <p>Revisa los conductores existentes y edítalos, o ingresa un nuevo chofer con sus documentos.</p>
+          </div>
+          <button type="button" class="btn btn-primary" id="btn-field-new-driver">+ Ingresar Nuevo Chofer</button>
+        </div>
+
+        <div class="card filter-bar">
+          <div class="filter-group">
+            <input type="text" id="field-driver-search" placeholder="Buscar por nombre, RUT, grupo o camión..." />
           </div>
         </div>
 
-        <form id="form-driver" class="card form-card">
+        <div id="field-drivers-list" class="submissions-list"></div>
+
+        <form id="form-driver" class="card form-card" style="display: none;">
+          <input type="hidden" id="drv-id" />
+          <div class="form-section" style="display:flex;justify-content:space-between;align-items:center;gap:12px;">
+            <h3 id="form-driver-title" style="margin:0;">Ingreso de Nuevo Conductor</h3>
+            <button type="button" class="btn btn-ghost btn-sm" id="btn-cancel-driver">Cancelar</button>
+          </div>
           <div class="form-section">
             <h3>1. Datos Personales y Asignación</h3>
             <div class="grid-3">
@@ -224,7 +238,7 @@
           </div>
 
           <div class="form-footer">
-            <button type="submit" class="btn btn-primary btn-lg">Guardar Ingreso para Autorización</button>
+            <button type="submit" class="btn btn-primary btn-lg" id="drv-submit-btn">Guardar Ingreso para Autorización</button>
           </div>
         </form>
       </section>

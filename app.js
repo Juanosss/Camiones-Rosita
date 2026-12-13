@@ -260,6 +260,7 @@ async function refreshData() {
   state.flights = flights.sort((a, b) => (b.outboundDate || '').localeCompare(a.outboundDate || ''));
   populateSelectors();
   if (currentRole === 'admin') renderAdminAll();
+  if (currentRole === 'field') renderFieldDrivers();
 }
 
 function populateSelectors() {
@@ -342,6 +343,7 @@ document.querySelectorAll('[data-admin-tab]').forEach((btn) => {
 document.getElementById('btn-admin-new-driver').addEventListener('click', () => {
   switchView('field');
   document.querySelector('[data-field-tab="new-driver"]').click();
+  openDriverForm(null);
 });
 
 // ---------- Lógica Formulario Nuevo Chofer ----------
@@ -389,11 +391,134 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
   });
 });
 
+// ---------- Vista Terreno: Lista de Choferes + Nuevo/Editar ----------
+function renderFieldDrivers() {
+  const container = document.getElementById('field-drivers-list');
+  if (!container) return;
+  const q = document.getElementById('field-driver-search').value.trim().toLowerCase();
+
+  const list = state.drivers.filter((d) => {
+    if (!q) return true;
+    return `${d.name} ${d.rut} ${d.group} ${getTruckLabel(d.truckId)}`.toLowerCase().includes(q);
+  });
+
+  if (!list.length) {
+    container.innerHTML = `<div class="card" style="padding:32px;text-align:center;color:var(--muted)">${q ? 'No hay choferes que coincidan con la búsqueda.' : 'Aún no hay choferes registrados. Usa "+ Ingresar Nuevo Chofer".'}</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map((d) => {
+    const [opTxt, opCls] = OP_STATUS[d.opStatus] || OP_STATUS.working;
+    const [auTxt, auCls] = AUTH_STATUS[d.authStatus] || AUTH_STATUS.pending;
+    return `
+      <div class="submission-card">
+        <div class="sub-main">
+          <div class="sub-title-row">
+            <strong>${escapeHtml(d.name)}</strong>
+            <span class="badge ${auCls}">${auTxt}</span>
+            <span class="badge ${opCls}">${opTxt}</span>
+          </div>
+          <div class="sub-meta">
+            <span>🪪 ${escapeHtml(d.rut)}</span>
+            <span>👥 ${escapeHtml(d.group || '—')}</span>
+            <span>🚛 ${escapeHtml(getTruckLabel(d.truckId))}</span>
+          </div>
+        </div>
+        <div class="sub-actions">
+          <button class="btn btn-outline btn-sm" data-field-edit="${d.id}">✏️ Editar</button>
+        </div>
+      </div>
+    `;
+  }).join('');
+}
+
+function resetDriverForm() {
+  const form = document.getElementById('form-driver');
+  form.reset();
+  document.getElementById('drv-id').value = '';
+  pendingDocs = {};
+  rutFeedback.textContent = '';
+  Object.entries(DOC_META).forEach(([key, [emoji, label]]) => {
+    const input = document.getElementById(`photo-${key}`);
+    const preview = document.getElementById(`preview-${key}`);
+    const removeBtn = document.querySelector(`.photo-slot[data-slot="${key}"] .btn-remove-photo`);
+    if (input) input.value = '';
+    if (removeBtn) removeBtn.style.display = 'none';
+    if (preview) preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir imagen</span>`;
+  });
+}
+
+function openDriverForm(drv = null) {
+  resetDriverForm();
+  const form = document.getElementById('form-driver');
+
+  if (drv) {
+    document.getElementById('drv-id').value = drv.id;
+    document.getElementById('drv-name').value = drv.name || '';
+    document.getElementById('drv-rut').value = drv.rut || '';
+    document.getElementById('drv-phone').value = drv.phone || '';
+    document.getElementById('drv-group').value = drv.group || 'Grupo 1';
+    document.getElementById('drv-faena').value = drv.faena || 'Chañaral';
+    document.getElementById('drv-license-exp').value = drv.licenseExpiry || '';
+    document.getElementById('drv-contract-start').value = drv.contractStart || '';
+    document.getElementById('drv-contract-end').value = drv.contractEnd || '';
+    document.getElementById('drv-psycho-exp').value = drv.psychoExpiry || '';
+    document.getElementById('drv-submitted-by').value = drv.submittedBy || '';
+    document.getElementById('drv-notes').value = drv.notes || '';
+
+    // Precargar camión asignado (por si el selector aún no lo incluye)
+    const truckSel = document.getElementById('drv-truck');
+    if (drv.truckId && !truckSel.querySelector(`option[value="${CSS.escape(drv.truckId)}"]`)) {
+      const t = state.trucks.find(x => x.id === drv.truckId);
+      const opt = document.createElement('option');
+      opt.value = drv.truckId;
+      opt.textContent = t ? `${t.code} (${t.plate})` : 'Camión asignado';
+      truckSel.appendChild(opt);
+    }
+    truckSel.value = drv.truckId || '';
+
+    pendingDocs = { ...(drv.docs || {}) };
+    Object.entries(pendingDocs).forEach(([key, src]) => {
+      const preview = document.getElementById(`preview-${key}`);
+      const removeBtn = document.querySelector(`.photo-slot[data-slot="${key}"] .btn-remove-photo`);
+      if (preview) preview.innerHTML = `<img src="${src}" alt="${key}" />`;
+      if (removeBtn) removeBtn.style.display = 'block';
+    });
+
+    document.getElementById('form-driver-title').textContent = `Editar Conductor — ${drv.name}`;
+    document.getElementById('drv-submit-btn').textContent = 'Guardar Cambios';
+  } else {
+    document.getElementById('form-driver-title').textContent = 'Ingreso de Nuevo Conductor';
+    document.getElementById('drv-submit-btn').textContent = 'Guardar Ingreso para Autorización';
+  }
+
+  form.style.display = 'block';
+  form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function closeDriverForm() {
+  document.getElementById('form-driver').style.display = 'none';
+  resetDriverForm();
+}
+
+document.getElementById('btn-field-new-driver').addEventListener('click', () => openDriverForm(null));
+document.getElementById('btn-cancel-driver').addEventListener('click', closeDriverForm);
+document.getElementById('field-driver-search').addEventListener('input', renderFieldDrivers);
+document.getElementById('field-drivers-list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-field-edit]');
+  if (!btn) return;
+  const drv = state.drivers.find(d => d.id === btn.dataset.fieldEdit);
+  if (drv) openDriverForm(drv);
+});
+
 document.getElementById('form-driver').addEventListener('submit', async (e) => {
   e.preventDefault();
+  const existingId = document.getElementById('drv-id').value;
+  const existing = existingId ? state.drivers.find(d => d.id === existingId) : null;
   const driver = {
-    id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
-    createdAt: Date.now(),
+    ...(existing || {}),
+    id: existingId || (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+    createdAt: existing ? existing.createdAt : Date.now(),
     name: document.getElementById('drv-name').value.trim(),
     rut: document.getElementById('drv-rut').value.trim(),
     phone: document.getElementById('drv-phone').value.trim(),
@@ -407,16 +532,13 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
     submittedBy: document.getElementById('drv-submitted-by').value.trim(),
     notes: document.getElementById('drv-notes').value.trim(),
     docs: { ...pendingDocs },
-    authStatus: 'pending',
-    opStatus: 'working'
+    authStatus: existing ? existing.authStatus : 'pending',
+    opStatus: existing ? existing.opStatus : 'working'
   };
   await dbPut('drivers', driver);
-  e.target.reset();
-  rutFeedback.textContent = '';
-  document.querySelectorAll('.btn-remove-photo').forEach(b => b.click());
-  pendingDocs = {};
+  closeDriverForm();
   await refreshData();
-  showToast(`Chofer ${driver.name} guardado y listo para PDF`);
+  showToast(existing ? `Ficha de ${driver.name} actualizada` : `Chofer ${driver.name} guardado y listo para PDF`);
 });
 
 document.getElementById('form-quick-status').addEventListener('submit', async (e) => {
