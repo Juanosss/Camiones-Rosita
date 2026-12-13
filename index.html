@@ -201,31 +201,40 @@
             <p class="section-desc">Sube fotos claras de cada documento. Puedes guardar aunque falte alguno y completarlo después.</p>
             <div class="photo-grid-6">
               <div class="photo-slot" data-slot="idFront">
-                <input type="file" id="photo-idFront" accept="image/*" hidden />
+                <input type="file" id="photo-idFront" accept="image/*" capture="environment" hidden />
                 <div class="photo-placeholder" id="preview-idFront">
                   <span class="photo-emoji">🪪</span>
                   <strong>Cédula (Frente)</strong>
                   <span>Subir imagen</span>
                 </div>
-                <button type="button" class="btn-remove-photo" data-remove="idFront" style="display:none;">✕</button>
+                <div class="photo-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-camera-for="idFront">📷 Cámara</button>
+                  <button type="button" class="btn-remove-photo" data-remove="idFront" style="display:none;">✕</button>
+                </div>
               </div>
               <div class="photo-slot" data-slot="idBack">
-                <input type="file" id="photo-idBack" accept="image/*" hidden />
+                <input type="file" id="photo-idBack" accept="image/*" capture="environment" hidden />
                 <div class="photo-placeholder" id="preview-idBack">
                   <span class="photo-emoji">🪪</span>
                   <strong>Cédula (Reverso)</strong>
                   <span>Subir imagen</span>
                 </div>
-                <button type="button" class="btn-remove-photo" data-remove="idBack" style="display:none;">✕</button>
+                <div class="photo-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-camera-for="idBack">📷 Cámara</button>
+                  <button type="button" class="btn-remove-photo" data-remove="idBack" style="display:none;">✕</button>
+                </div>
               </div>
               <div class="photo-slot" data-slot="license">
-                <input type="file" id="photo-license" accept="image/*" hidden />
+                <input type="file" id="photo-license" accept="image/*" capture="environment" hidden />
                 <div class="photo-placeholder" id="preview-license">
                   <span class="photo-emoji">🚗</span>
                   <strong>Licencia Conducir</strong>
                   <span>Subir imagen</span>
                 </div>
-                <button type="button" class="btn-remove-photo" data-remove="license" style="display:none;">✕</button>
+                <div class="photo-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-camera-for="license">📷 Cámara</button>
+                  <button type="button" class="btn-remove-photo" data-remove="license" style="display:none;">✕</button>
+                </div>
               </div>
               <div class="photo-slot" data-slot="background">
                 <input type="file" id="photo-background" accept="image/*,.pdf" hidden />
@@ -234,7 +243,10 @@
                   <strong>Cert. Antecedentes</strong>
                   <span>Subir imagen o PDF</span>
                 </div>
-                <button type="button" class="btn-remove-photo" data-remove="background" style="display:none;">✕</button>
+                <div class="photo-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-camera-for="background">📷 Cámara</button>
+                  <button type="button" class="btn-remove-photo" data-remove="background" style="display:none;">✕</button>
+                </div>
               </div>
               <div class="photo-slot" data-slot="drivingRecord">
                 <input type="file" id="photo-drivingRecord" accept="image/*,.pdf" hidden />
@@ -243,7 +255,10 @@
                   <strong>Hoja de Vida Conductor</strong>
                   <span>Subir imagen o PDF</span>
                 </div>
-                <button type="button" class="btn-remove-photo" data-remove="drivingRecord" style="display:none;">✕</button>
+                <div class="photo-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-camera-for="drivingRecord">📷 Cámara</button>
+                  <button type="button" class="btn-remove-photo" data-remove="drivingRecord" style="display:none;">✕</button>
+                </div>
               </div>
               <div class="photo-slot" data-slot="cv">
                 <input type="file" id="photo-cv" accept="image/*,.pdf" hidden />
@@ -252,16 +267,22 @@
                   <strong>Currículum</strong>
                   <span>Subir imagen o PDF</span>
                 </div>
-                <button type="button" class="btn-remove-photo" data-remove="cv" style="display:none;">✕</button>
+                <div class="photo-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-camera-for="cv">📷 Cámara</button>
+                  <button type="button" class="btn-remove-photo" data-remove="cv" style="display:none;">✕</button>
+                </div>
               </div>
               <div class="photo-slot" data-slot="psycho">
-                <input type="file" id="photo-psycho" accept="image/*" hidden />
+                <input type="file" id="photo-psycho" accept="image/*" capture="environment" hidden />
                 <div class="photo-placeholder" id="preview-psycho">
                   <span class="photo-emoji">🩺</span>
                   <strong>Psicosensotécnico</strong>
                   <span>Subir imagen</span>
                 </div>
-                <button type="button" class="btn-remove-photo" data-remove="psycho" style="display:none;">✕</button>
+                <div class="photo-actions">
+                  <button type="button" class="btn btn-outline btn-sm" data-camera-for="psycho">📷 Cámara</button>
+                  <button type="button" class="btn-remove-photo" data-remove="psycho" style="display:none;">✕</button>
+                </div>
               </div>
             </div>
           </div>

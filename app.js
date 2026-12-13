@@ -182,7 +182,7 @@ function escapeHtml(str) {
   return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
-function compressImage(file, maxW = 1280, quality = 0.8) {
+function compressImage(file, maxW = 1920, quality = 0.85) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
@@ -192,7 +192,11 @@ function compressImage(file, maxW = 1280, quality = 0.8) {
         const canvas = document.createElement('canvas');
         canvas.width = Math.round(img.width * ratio);
         canvas.height = Math.round(img.height * ratio);
-        canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+        const ctx = canvas.getContext('2d');
+        // Mejor calidad de redimensionado
+        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingQuality = 'high';
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         resolve(canvas.toDataURL('image/jpeg', quality));
       };
       img.onerror = reject;
@@ -425,8 +429,13 @@ async function processDocumentFile(file, key) {
     // PDF: leer directo como base64 (no se puede comprimir)
     return await readFileAsDataURL(file);
   } else {
-    // Imagen: comprimir
-    return await compressImage(file);
+    // Imagen: comprimir con alta calidad para documentos (carné, licencia, etc.)
+    // Estos necesitan legibilidad de texto pequeño
+    const isDocPhoto = ['idFront', 'idBack', 'license', 'psycho'].includes(key);
+    if (isDocPhoto) {
+      return await compressImage(file, 1920, 0.88); // máx 1920px, calidad 88%
+    }
+    return await compressImage(file); // default 1920px, 85%
   }
 }
 
@@ -470,6 +479,15 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
     const [emoji, label] = DOC_META[key] || ['📎', key];
     preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir ${DOC_META[key]?.[2]?.includes('.pdf') ? 'archivo' : 'imagen'}</span>`;
   });
+
+  // Botón "📷 Cámara" -> abre selector nativo con capture=environment
+  const cameraBtn = slot.querySelector('[data-camera-for]');
+  if (cameraBtn) {
+    cameraBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      input.click();
+    });
+  }
 });
 
 // ---------- Vista Terreno: Lista de Choferes + Nuevo/Editar ----------
