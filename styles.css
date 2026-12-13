@@ -409,3 +409,25 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--p
 .imp-map-grid .field label { font-size: 11px; color: var(--muted); }
 .imp-map-grid select { padding: 5px 8px; font-size: 12.5px; }
 
+/* Filtro de estados con checkboxes */
+.status-filter { position: relative; }
+.status-filter-menu {
+  position: absolute; top: calc(100% + 6px); right: 0; z-index: 60;
+  background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14);
+  padding: 10px; min-width: 200px;
+  display: flex; flex-direction: column; gap: 4px;
+}
+.status-filter-actions {
+  display: flex; gap: 6px; padding-bottom: 8px; margin-bottom: 4px;
+  border-bottom: 1px solid var(--border);
+}
+.status-check {
+  display: flex; align-items: center; gap: 8px;
+  font-size: 13px; padding: 6px 8px; border-radius: 7px; cursor: pointer;
+  color: var(--text);
+}
+.status-check:hover { background: rgba(15, 23, 42, 0.05); }
+.status-check input { width: 15px; height: 15px; accent-color: var(--primary); cursor: pointer; }
+
+

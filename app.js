@@ -784,12 +784,16 @@ document.getElementById('btn-gen-14x7').addEventListener('click', () => {
 
 function renderOverviewTable() {
   const gf = document.getElementById('overview-group-filter').value;
-  const sf = document.getElementById('overview-status-filter').value;
+  const selectedStatuses = new Set(
+    Array.from(document.querySelectorAll('#overview-status-menu input[type="checkbox"]'))
+      .filter(cb => cb.checked)
+      .map(cb => cb.value)
+  );
   const tbody = document.querySelector('#overview-table tbody');
 
   const rows = state.drivers.filter((d) => {
     if (gf !== 'all' && d.group !== gf) return false;
-    if (sf === 'active_only' && d.opStatus === 'inactive') return false;
+    if (!selectedStatuses.has(d.opStatus || 'working')) return false;
     return true;
   });
 
@@ -810,7 +814,47 @@ function renderOverviewTable() {
 }
 
 document.getElementById('overview-group-filter').addEventListener('change', renderOverviewTable);
-document.getElementById('overview-status-filter').addEventListener('change', renderOverviewTable);
+
+// Filtro de estados con checkboxes (Todos / Ninguno)
+function updateOverviewStatusLabel() {
+  const boxes = Array.from(document.querySelectorAll('#overview-status-menu input[type="checkbox"]'));
+  const checked = boxes.filter(cb => cb.checked).length;
+  const label = document.getElementById('overview-status-toggle');
+  if (!checked) label.textContent = 'Estados: Ninguno ▾';
+  else if (checked === boxes.length) label.textContent = 'Estados: Todos ▾';
+  else label.textContent = `Estados: ${checked}/${boxes.length} ▾`;
+}
+
+document.getElementById('overview-status-toggle').addEventListener('click', (e) => {
+  e.stopPropagation();
+  const menu = document.getElementById('overview-status-menu');
+  menu.style.display = menu.style.display === 'none' ? 'flex' : 'none';
+});
+
+document.getElementById('overview-status-all').addEventListener('click', () => {
+  document.querySelectorAll('#overview-status-menu input[type="checkbox"]').forEach(cb => { cb.checked = true; });
+  updateOverviewStatusLabel();
+  renderOverviewTable();
+});
+
+document.getElementById('overview-status-none').addEventListener('click', () => {
+  document.querySelectorAll('#overview-status-menu input[type="checkbox"]').forEach(cb => { cb.checked = false; });
+  updateOverviewStatusLabel();
+  renderOverviewTable();
+});
+
+document.querySelectorAll('#overview-status-menu input[type="checkbox"]').forEach((cb) => {
+  cb.addEventListener('change', () => {
+    updateOverviewStatusLabel();
+    renderOverviewTable();
+  });
+});
+
+document.getElementById('overview-status-menu').addEventListener('click', (e) => e.stopPropagation());
+document.addEventListener('click', () => {
+  const menu = document.getElementById('overview-status-menu');
+  if (menu) menu.style.display = 'none';
+});
 
 // ---------- Tab Choferes e Ingresos (PDF) ----------
 function renderDriversList() {

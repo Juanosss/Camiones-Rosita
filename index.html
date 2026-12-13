@@ -391,10 +391,20 @@
                 <option value="Grupo 3">Grupo 3 (Chañaral)</option>
                 <option value="Tocopilla">Tocopilla (Antofagasta)</option>
               </select>
-              <select id="overview-status-filter">
-                <option value="active_only">Solo activos (sin inactivos)</option>
-                <option value="all">Incluir inactivos</option>
-              </select>
+              <div class="status-filter" id="overview-status-filter">
+                <button type="button" class="btn btn-outline btn-sm" id="overview-status-toggle">Estados: Todos ▾</button>
+                <div class="status-filter-menu" id="overview-status-menu" style="display: none;">
+                  <div class="status-filter-actions">
+                    <button type="button" class="btn btn-ghost btn-sm" id="overview-status-all">Todos</button>
+                    <button type="button" class="btn btn-ghost btn-sm" id="overview-status-none">Ninguno</button>
+                  </div>
+                  <label class="status-check"><input type="checkbox" value="working" checked /> ✓ Trabajando</label>
+                  <label class="status-check"><input type="checkbox" value="off" checked /> De bajada</label>
+                  <label class="status-check"><input type="checkbox" value="permit" checked /> Permiso</label>
+                  <label class="status-check"><input type="checkbox" value="medical" checked /> Lic. Médica</label>
+                  <label class="status-check"><input type="checkbox" value="inactive" checked /> Inactivo</label>
+                </div>
+              </div>
             </div>
           </div>
           <div class="table-wrap">
