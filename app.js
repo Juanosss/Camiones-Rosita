@@ -446,6 +446,9 @@ function resetDriverForm() {
     if (removeBtn) removeBtn.style.display = 'none';
     if (preview) preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir imagen</span>`;
   });
+  document.getElementById('drv-status-section').style.display = 'none';
+  document.getElementById('drv-op-status').value = 'working';
+  document.getElementById('drv-auth-status').value = 'pending';
 }
 
 function openDriverForm(drv = null) {
@@ -465,6 +468,10 @@ function openDriverForm(drv = null) {
     document.getElementById('drv-psycho-exp').value = drv.psychoExpiry || '';
     document.getElementById('drv-submitted-by').value = drv.submittedBy || '';
     document.getElementById('drv-notes').value = drv.notes || '';
+
+    document.getElementById('drv-status-section').style.display = 'block';
+    document.getElementById('drv-op-status').value = drv.opStatus || 'working';
+    document.getElementById('drv-auth-status').value = drv.authStatus || 'pending';
 
     // Precargar camión asignado (por si el selector aún no lo incluye)
     const truckSel = document.getElementById('drv-truck');
@@ -532,8 +539,8 @@ document.getElementById('form-driver').addEventListener('submit', async (e) => {
     submittedBy: document.getElementById('drv-submitted-by').value.trim(),
     notes: document.getElementById('drv-notes').value.trim(),
     docs: { ...pendingDocs },
-    authStatus: existing ? existing.authStatus : 'pending',
-    opStatus: existing ? existing.opStatus : 'working'
+    authStatus: existing ? document.getElementById('drv-auth-status').value : 'pending',
+    opStatus: existing ? document.getElementById('drv-op-status').value : 'working'
   };
   await dbPut('drivers', driver);
   closeDriverForm();

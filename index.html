@@ -137,6 +137,30 @@
             </div>
           </div>
 
+          <div class="form-section" id="drv-status-section" style="display: none;">
+            <h3>Estado del Conductor</h3>
+            <div class="grid-2">
+              <div class="field">
+                <label for="drv-op-status">Estado Operativo</label>
+                <select id="drv-op-status">
+                  <option value="working">Trabajando (En faena)</option>
+                  <option value="off">De bajada (Descanso)</option>
+                  <option value="permit">Permiso (Personal / Familiar)</option>
+                  <option value="medical">Licencia médica</option>
+                  <option value="inactive">Inactivo (Fin de ciclo / Otra faena)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="drv-auth-status">Estado de Autorización</label>
+                <select id="drv-auth-status">
+                  <option value="pending">Pendiente envío</option>
+                  <option value="sent">Enviado a autorizar</option>
+                  <option value="authorized">Autorizado</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
           <div class="form-section">
             <h3>2. Vigencias (Licencia y Contrato)</h3>
             <div class="grid-3">
