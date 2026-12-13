@@ -397,14 +397,34 @@ rutInput.addEventListener('input', (e) => {
 });
 
 const DOC_META = {
-  idFront: ['🪪', 'Cédula (Frente)', 'image/*'],
-  idBack: ['🪪', 'Cédula (Reverso)', 'image/*'],
-  license: ['🚗', 'Licencia Conducir', 'image/*'],
-  background: ['📄', 'Cert. Antecedentes', 'image/*,.pdf'],
-  drivingRecord: ['📑', 'Hoja de Vida Conductor', 'image/*,.pdf'],
-  cv: ['📝', 'Currículum', 'image/*,.pdf'],
-  psycho: ['🩺', 'Psicosensotécnico', 'image/*']
+  idFront: ['🪪', 'Cédula (Frente)', 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.heic,.heif,*/*'],
+  idBack: ['🪪', 'Cédula (Reverso)', 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.heic,.heif,*/*'],
+  license: ['🚗', 'Licencia Conducir', 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.heic,.heif,*/*'],
+  background: ['📄', 'Cert. Antecedentes', 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.heic,.heif,*/*'],
+  drivingRecord: ['📑', 'Hoja de Vida Conductor', 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.heic,.heif,*/*'],
+  cv: ['📝', 'Currículum', 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.heic,.heif,*/*'],
+  psycho: ['🩺', 'Psicosensotécnico', 'image/*,application/pdf,.pdf,.doc,.docx,.xls,.xlsx,.heic,.heif,*/*']
 };
+
+// Detecta si el archivo es una imagen que podamos intentar comprimir
+function isCompressibleImage(file) {
+  return /^image\//.test(file.type || '') || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(file.name || '');
+}
+
+// Devuelve el HTML de vista previa de un documento ya guardado (imagen o archivo)
+function docPreviewHtml(key, src) {
+  const [emoji, label] = DOC_META[key] || ['📎', key];
+  if (src && String(src).startsWith('data:image/')) {
+    return `<img src="${src}" alt="${key}" />`;
+  }
+  if (src && String(src).startsWith('data:')) {
+    const mime = String(src).slice(5, String(src).indexOf(';')) || 'archivo';
+    const ext = /pdf/i.test(mime) ? 'PDF' : /word|doc/i.test(mime) ? 'DOC' : /sheet|excel|csv/i.test(mime) ? 'XLS' : 'ARCHIVO';
+    const icon = ext === 'PDF' ? '📄' : ext === 'DOC' ? '📝' : ext === 'XLS' ? '📊' : '📎';
+    return `<span class="photo-emoji">${icon}</span><strong>${label}</strong><span style="color:var(--green);font-size:11px;">${ext} adjunto</span>`;
+  }
+  return `<img src="${src}" alt="${key}" />`;
+}
 
 // Límite Firestore: ~1 MB por documento (base64 ≈ +33%). Los PDFs se limitan a 450 KB.
 const MAX_FILE_SIZE = 450 * 1024; // 450 KB para PDFs (base64 ocupa ~33% más)
@@ -420,27 +440,30 @@ function readFileAsDataURL(file) {
 }
 
 async function processDocumentFile(file, key) {
-  const isPDF = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-
-  if (isPDF) {
-    // PDF: no se comprime, validar tamaño original
-    if (file.size > MAX_FILE_SIZE) {
-      throw new Error(`El PDF supera ${Math.round(MAX_FILE_SIZE/1024)} KB. Firestore no permite archivos tan grandes.`);
-    }
-    return await readFileAsDataURL(file);
-  } else {
-    // Imagen: validar tamaño original razonable (15 MB), luego comprimir
+  // Imágenes (JPG/PNG/WebP, etc.): se comprimen
+  if (isCompressibleImage(file)) {
     if (file.size > MAX_IMAGE_PRE_SIZE) {
       throw new Error(`La imagen supera ${Math.round(MAX_IMAGE_PRE_SIZE/1024/1024)} MB. Usa una foto más ligera.`);
     }
-    // Imagen: comprimir con alta calidad para documentos (carné, licencia, etc.)
     const isDocPhoto = ['idFront', 'idBack', 'license', 'psycho'].includes(key);
-    if (isDocPhoto) {
-      // Documentos: un poco más de resolución para que el texto siga legible
-      return await compressImage(file, 1400, 0.78); // máx 1400px, calidad 78%
+    try {
+      if (isDocPhoto) {
+        // Documentos: un poco más de resolución para que el texto siga legible
+        return await compressImage(file, 1400, 0.78); // máx 1400px, calidad 78%
+      }
+      return await compressImage(file); // default 1200px, 75%
+    } catch (e) {
+      // Si el navegador no puede decodificar (p. ej. HEIC en Chrome), guardar el original si cabe
+      if (file.size <= MAX_FILE_SIZE) return await readFileAsDataURL(file);
+      throw new Error('No se pudo procesar la imagen en este dispositivo. Prueba con JPG/PNG o un PDF más liviano.');
     }
-    return await compressImage(file); // default 1200px, 75%
   }
+
+  // PDF, Word, Excel, HEIC, etc.: no se pueden comprimir, validar tamaño
+  if (file.size > MAX_FILE_SIZE) {
+    throw new Error(`El archivo supera ${Math.round(MAX_FILE_SIZE/1024)} KB. Firestore no permite archivos tan grandes.`);
+  }
+  return await readFileAsDataURL(file);
 }
 
 document.querySelectorAll('.photo-slot').forEach((slot) => {
@@ -459,11 +482,13 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
     if (!file) return;
     try {
       pendingDocs[key] = await processDocumentFile(file, key);
-      const isPDF = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
-      if (isPDF) {
-        preview.innerHTML = `<span class="photo-emoji">📄</span><strong>${file.name}</strong><span style="color:var(--green);font-size:11px;">PDF listo</span>`;
-      } else {
+      if (isCompressibleImage(file)) {
         preview.innerHTML = `<img src="${pendingDocs[key]}" alt="${key}" />`;
+      } else {
+        // PDF, Word, Excel, etc.: mostrar nombre y tipo
+        const ext = (file.name.split('.').pop() || 'archivo').toUpperCase();
+        const icon = /pdf/i.test(ext) ? '📄' : /doc/i.test(ext) ? '📝' : /xls|csv/i.test(ext) ? '📊' : '📎';
+        preview.innerHTML = `<span class="photo-emoji">${icon}</span><strong style="max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;display:block;">${escapeHtml(file.name)}</strong><span style="color:var(--green);font-size:11px;">${escapeHtml(ext)} listo</span>`;
       }
       removeBtn.style.display = 'block';
     } catch (err) {
@@ -481,7 +506,7 @@ document.querySelectorAll('.photo-slot').forEach((slot) => {
     input.value = '';
     removeBtn.style.display = 'none';
     const [emoji, label] = DOC_META[key] || ['📎', key];
-    preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir ${DOC_META[key]?.[2]?.includes('.pdf') ? 'archivo' : 'imagen'}</span>`;
+    preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir archivo, foto o PDF</span>`;
   });
 
 });
@@ -570,7 +595,7 @@ function resetDriverForm() {
     const removeBtn = document.querySelector(`.photo-slot[data-slot="${key}"] .btn-remove-photo`);
     if (input) input.value = '';
     if (removeBtn) removeBtn.style.display = 'none';
-    if (preview) preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir imagen</span>`;
+    if (preview) preview.innerHTML = `<span class="photo-emoji">${emoji}</span><strong>${label}</strong><span>Subir archivo, foto o PDF</span>`;
   });
   document.getElementById('drv-status-section').style.display = 'none';
   document.getElementById('drv-op-status').value = 'working';
@@ -623,7 +648,7 @@ function openDriverForm(drv = null) {
     Object.entries(pendingDocs).forEach(([key, src]) => {
       const preview = document.getElementById(`preview-${key}`);
       const removeBtn = document.querySelector(`.photo-slot[data-slot="${key}"] .btn-remove-photo`);
-      if (preview) preview.innerHTML = `<img src="${src}" alt="${key}" />`;
+      if (preview) preview.innerHTML = docPreviewHtml(key, src);
       if (removeBtn) removeBtn.style.display = 'block';
     });
 
