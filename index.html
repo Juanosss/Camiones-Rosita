@@ -30,37 +30,50 @@
     <!-- PANTALLA DE ACCESO -->
     <main id="view-login" class="container login-container">
       <div class="login-header">
-        <h2>Selecciona tu acceso</h2>
-        <p>Sistema centralizado para Chañaral (Grupos 1, 2 y 3) y Tocopilla: choferes, calendario T/B, pasajes y mantenciones.</p>
+        <h2>Iniciar Sesión</h2>
+        <p>Usa tu correo y contraseña. Los administradores ven todo; los encargados solo su grupo/faena asignada.</p>
+        <div id="login-error" class="login-error" style="display:none;"></div>
+        <div id="login-info" class="login-info" style="display:none;"></div>
       </div>
 
-      <div class="role-cards">
-        <div class="role-card">
-          <div class="role-icon role-icon-field">📋</div>
-          <h3>Acceso Encargados (Terreno)</h3>
-          <p>Para ti, tu hermano o tu primo: ingresar chofer nuevo con su carpeta de documentos, reportar permisos/licencias médicas o registrar mantenciones.</p>
-          <form id="form-login-field" class="login-form">
-            <label for="pin-field">Clave de acceso</label>
-            <div class="input-row">
-              <input type="password" id="pin-field" placeholder="Clave (demo: 1234)" required />
-              <button type="submit" class="btn btn-primary">Entrar</button>
-            </div>
-          </form>
+      <form id="form-login" class="login-form unified-login">
+        <label for="login-email">Correo electrónico</label>
+        <input type="email" id="login-email" placeholder="usuario@dominio.cl" required autocomplete="email" />
+        <label for="login-password">Contraseña</label>
+        <input type="password" id="login-password" placeholder="Contraseña" required autocomplete="current-password" />
+        <button type="submit" class="btn btn-primary btn-full">Entrar</button>
+        <div class="login-links">
+          <button type="button" id="btn-forgot-password" class="btn-link">¿Olvidaste la contraseña?</button>
         </div>
+      </form>
 
-        <div class="role-card">
-          <div class="role-icon role-icon-admin">🗂️</div>
-          <h3>Acceso Administrador</h3>
-          <p>Panel completo: resumen de grupos, calendario T/B, descarga de PDF de autorización, importación de Excel de pasajes y operatividad de camiones.</p>
-          <form id="form-login-admin" class="login-form">
-            <label for="pin-admin">Clave de administrador</label>
-            <div class="input-row">
-              <input type="password" id="pin-admin" placeholder="Clave (demo: 9999)" required />
-              <button type="submit" class="btn btn-dark">Entrar</button>
-            </div>
-          </form>
+      <details class="legacy-login">
+        <summary>Acceso legacy (PIN)</summary>
+        <div class="role-cards">
+          <div class="role-card">
+            <div class="role-icon role-icon-field">📋</div>
+            <h3>Encargados (Terreno)</h3>
+            <form id="form-login-field" class="login-form">
+              <label for="pin-field">Clave de acceso</label>
+              <div class="input-row">
+                <input type="password" id="pin-field" placeholder="Clave (demo: 1234)" required />
+                <button type="submit" class="btn btn-primary">Entrar</button>
+              </div>
+            </form>
+          </div>
+          <div class="role-card">
+            <div class="role-icon role-icon-admin">🗂️</div>
+            <h3>Administrador</h3>
+            <form id="form-login-admin" class="login-form">
+              <label for="pin-admin">Clave de administrador</label>
+              <div class="input-row">
+                <input type="password" id="pin-admin" placeholder="Clave (demo: 9999)" required />
+                <button type="submit" class="btn btn-dark">Entrar</button>
+              </div>
+            </form>
+          </div>
         </div>
-      </div>
+      </details>
     </main>
 
     <!-- VISTA 1: ACCESO ENCARGADOS (TERRENO) -->
@@ -671,61 +684,109 @@
     <!-- MODAL: CONFIGURACIÓN -->
     <div id="modal-settings" class="modal" style="display: none;">
       <div class="modal-backdrop"></div>
-      <div class="modal-content card modal-sm">
+      <div class="modal-content card modal-lg">
         <div class="modal-header">
           <h3>Configuración</h3>
           <button class="btn-close" data-close-modal="modal-settings">✕</button>
         </div>
         <form id="form-settings" class="modal-body">
-          <div class="grid-2">
-            <div class="field">
-              <label for="cfg-pin-field">Clave Encargados</label>
-              <input type="text" id="cfg-pin-field" required />
+          <!-- Sección: Acceso Legacy (PIN) -->
+          <details class="settings-section">
+            <summary>Acceso Legacy (PIN) — Solo fallback si falla Firebase Auth</summary>
+            <div class="grid-2">
+              <div class="field">
+                <label for="cfg-pin-field">Clave Encargados</label>
+                <input type="text" id="cfg-pin-field" required />
+              </div>
+              <div class="field">
+                <label for="cfg-pin-admin">Clave Administrador</label>
+                <input type="text" id="cfg-pin-admin" required />
+              </div>
             </div>
+          </details>
+
+          <!-- Sección: Usuarios y Roles (Firebase Auth) -->
+          <details class="settings-section open">
+            <summary>🔐 Usuarios y Roles (Firebase Auth)</summary>
+            <p class="field-hint">Los permisos se configuran en Firebase Console → Authentication → Custom Claims.<br>Este panel solo muestra el mapeo local para referencia.</p>
+            <div id="user-roles-list" class="user-roles-list"></div>
             <div class="field">
-              <label for="cfg-pin-admin">Clave Administrador</label>
-              <input type="text" id="cfg-pin-admin" required />
+              <label>Agregar usuario</label>
+              <div class="input-row-3">
+                <input type="email" id="new-user-email" placeholder="correo@dominio.cl" required />
+                <select id="new-user-role">
+                  <option value="admin">Administrador (ve todo)</option>
+                  <option value="field">Encargado (solo su grupo/faena)</option>
+                </select>
+                <select id="new-user-group">
+                  <option value="">-- Grupo --</option>
+                  <option value="Grupo 1">Grupo 1 (Chañaral)</option>
+                  <option value="Grupo 2">Grupo 2 (Chañaral)</option>
+                  <option value="Grupo 3">Grupo 3 (Chañaral)</option>
+                  <option value="Tocopilla">Tocopilla</option>
+                </select>
+              </div>
+              <div class="input-row-2" style="margin-top:8px;">
+                <input type="text" id="new-user-faena" placeholder="Faena (ej: Chañaral) - opcional" />
+                <button type="button" id="btn-add-user" class="btn btn-primary btn-sm">Agregar</button>
+              </div>
             </div>
-          </div>
-          <div class="field">
-            <label for="cfg-auth-email">Correo de Autorización (Mandante)</label>
-            <input type="email" id="cfg-auth-email" placeholder="autorizaciones@mandante.cl" />
-          </div>
-          <div class="grid-2">
+          </details>
+
+          <!-- Sección: Correo de Autorización -->
+          <details class="settings-section">
+            <summary>Correo de Autorización (Mandante)</summary>
             <div class="field">
-              <label for="cfg-g1-shift">Estado Grupo 1 (Chañaral)</label>
-              <select id="cfg-g1-shift">
-                <option value="En Faena (14d)">En Faena (14d)</option>
-                <option value="De Bajada (7d)">De Bajada (7d)</option>
-              </select>
+              <label for="cfg-auth-email">Email para recibir solicitudes de autorización</label>
+              <input type="email" id="cfg-auth-email" placeholder="autorizaciones@mandante.cl" />
             </div>
+          </details>
+
+          <!-- Sección: Estados de Turno -->
+          <details class="settings-section">
+            <summary>Estados de Turno 14x7</summary>
+            <div class="grid-2">
+              <div class="field">
+                <label for="cfg-g1-shift">Grupo 1 (Chañaral)</label>
+                <select id="cfg-g1-shift">
+                  <option value="En Faena (14d)">En Faena (14d)</option>
+                  <option value="De Bajada (7d)">De Bajada (7d)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfg-g2-shift">Grupo 2 (Chañaral)</label>
+                <select id="cfg-g2-shift">
+                  <option value="En Faena (14d)">En Faena (14d)</option>
+                  <option value="De Bajada (7d)">De Bajada (7d)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfg-g3-shift">Grupo 3 (Chañaral)</label>
+                <select id="cfg-g3-shift">
+                  <option value="En Faena (14d)">En Faena (14d)</option>
+                  <option value="De Bajada (7d)">De Bajada (7d)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="cfg-toc-shift">Tocopilla</label>
+                <select id="cfg-toc-shift">
+                  <option value="En Faena (14d)">En Faena (14d)</option>
+                  <option value="De Bajada (7d)">De Bajada (7d)</option>
+                </select>
+              </div>
+            </div>
+          </details>
+
+          <!-- Sección: Firebase Config -->
+          <details class="settings-section">
+            <summary>Sincronización en la Nube — Firebase Config JSON</summary>
             <div class="field">
-              <label for="cfg-g2-shift">Estado Grupo 2 (Chañaral)</label>
-              <select id="cfg-g2-shift">
-                <option value="En Faena (14d)">En Faena (14d)</option>
-                <option value="De Bajada (7d)">De Bajada (7d)</option>
-              </select>
+              <label for="cfg-firebase">Configuración Firebase</label>
+              <textarea id="cfg-firebase" rows="3" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'></textarea>
+              <small class="field-hint" style="color:var(--muted);">Al pegar tu configuración de Firebase, todos los choferes, vuelos, camiones y calendario T/B se guardan y sincronizan en la nube en tiempo real.</small>
             </div>
-            <div class="field">
-              <label for="cfg-g3-shift">Estado Grupo 3 (Chañaral)</label>
-              <select id="cfg-g3-shift">
-                <option value="En Faena (14d)">En Faena (14d)</option>
-                <option value="De Bajada (7d)">De Bajada (7d)</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="cfg-toc-shift">Estado Tocopilla</label>
-              <select id="cfg-toc-shift">
-                <option value="En Faena (14d)">En Faena (14d)</option>
-                <option value="De Bajada (7d)">De Bajada (7d)</option>
-              </select>
-            </div>
-          </div>
-          <div class="field">
-            <label for="cfg-firebase">Sincronización en la Nube — Firebase Config JSON</label>
-            <textarea id="cfg-firebase" rows="3" placeholder='{"apiKey":"...","authDomain":"...","projectId":"..."}'></textarea>
-            <small class="field-hint" style="color:var(--muted);">Al pegar tu configuración de Firebase, todos los choferes, vuelos, camiones y calendario T/B se guardan y sincronizan en la nube en tiempo real.</small>
-          </div>
+          </details>
+
           <div class="modal-footer">
             <button type="button" class="btn btn-ghost" data-close-modal="modal-settings">Cancelar</button>
             <button type="submit" class="btn btn-primary">Guardar</button>

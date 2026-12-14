@@ -21,6 +21,7 @@ const DEFAULT_FIREBASE_CONFIG = {
 const ALL_GROUPS = ['Grupo 1', 'Grupo 2', 'Grupo 3', 'Tocopilla'];
 
 const DEFAULT_SETTINGS = {
+  // PIN legacy (fallback si no hay Auth)
   pinField: '1234',
   pinAdmin: '9999',
   authEmail: '',
@@ -30,10 +31,14 @@ const DEFAULT_SETTINGS = {
     'Grupo 2': 'De Bajada (7d)',
     'Grupo 3': 'En Faena (14d)',
     'Tocopilla': 'En Faena (14d)'
-  }
+  },
+  // Mapeo de usuarios Auth -> rol/grupo/faena
+  // Formato: 'email@dominio.cl': { role: 'admin'|'field', group: 'Grupo 1', faena: 'Chañaral' }
+  userRoles: {}
 };
 
 let currentRole = null;
+let currentUser = null; // { uid, email, role, group, faena }
 let pendingDocs = {};
 let pendingDocsPdf = {}; // copias comprimidas (imágenes) para incrustar en el PDF
 let docsOwnerId = null;
@@ -209,8 +214,9 @@ function compressImage(file, maxW = 1200, quality = 0.75) {
   });
 }
 
-// ---------- Nube (Firebase Firestore) + Respaldo Local (IndexedDB) ----------
+// ---------- Nube (Firebase Firestore + Auth) + Respaldo Local (IndexedDB) ----------
 let firestoreDb = null;
+let authInstance = null;
 
 function getCloudDb() {
   if (firestoreDb) return firestoreDb;
@@ -220,10 +226,20 @@ function getCloudDb() {
     const cfg = raw ? JSON.parse(raw) : DEFAULT_FIREBASE_CONFIG;
     if (!firebase.apps.length) firebase.initializeApp(cfg);
     firestoreDb = firebase.firestore();
+    // Inicializar Auth si no existe
+    if (!authInstance && firebase.auth) {
+      authInstance = firebase.auth();
+    }
     return firestoreDb;
   } catch {
     return null;
   }
+}
+
+function getAuthInstance() {
+  // Asegurar que Firebase esté inicializado
+  getCloudDb();
+  return authInstance;
 }
 
 // ---------- Firebase Storage (archivos y fotos) ----------
@@ -283,10 +299,27 @@ async function dbPut(store, item) {
   });
 }
 
-async function dbGetAll(store) {
+async function dbGetAll(store, filter = {}) {
   const cloud = getCloudDb();
   if (cloud) {
-    const snap = await cloud.collection(`cr_${store}`).get();
+    let query = cloud.collection(`cr_${store}`);
+    // Aplicar filtros según rol de usuario
+    if (currentUser && currentUser.role === 'field') {
+      if (store === 'drivers') {
+        if (currentUser.group) query = query.where('group', '==', currentUser.group);
+        else if (currentUser.faena) query = query.where('faena', '==', currentUser.faena);
+      } else if (store === 'trucks') {
+        if (currentUser.group) query = query.where('group', '==', currentUser.group);
+        else if (currentUser.faena) query = query.where('faena', '==', currentUser.faena);
+      } else if (store === 'flights') {
+        if (currentUser.group) query = query.where('group', '==', currentUser.group);
+      }
+    }
+    // Filtros adicionales pasados manualmente
+    for (const [field, op, value] of (filter.where || [])) {
+      query = query.where(field, op, value);
+    }
+    const snap = await query.get();
     return snap.docs.map(d => d.data());
   }
   const db = await openDB();
@@ -316,10 +349,19 @@ async function dbDelete(store, id) {
 let flightsLoaded = false;
 const CACHE_TTL = 5 * 60 * 1000; // 5 minutos de caché local
 
+// Clave de caché que incluye el contexto del usuario (para separar caché por grupo/faena)
+function cacheKey(store) {
+  if (currentUser && currentUser.role === 'field') {
+    const ctx = currentUser.group || currentUser.faena || 'field';
+    return `cr_cache_${store}_${ctx}`;
+  }
+  return `cr_cache_${store}_admin`;
+}
+
 // Caché simple en localStorage para evitar re-leer de Firestore en cada acción
 function getCache(key) {
   try {
-    const raw = localStorage.getItem('cr_cache_' + key);
+    const raw = localStorage.getItem(cacheKey(key));
     if (!raw) return null;
     const { data, ts } = JSON.parse(raw);
     if (Date.now() - ts > CACHE_TTL) return null;
@@ -327,13 +369,19 @@ function getCache(key) {
   } catch { return null; }
 }
 function setCache(key, data) {
-  try { localStorage.setItem('cr_cache_' + key, JSON.stringify({ data, ts: Date.now() })); } catch {}
+  try { localStorage.setItem(cacheKey(key), JSON.stringify({ data, ts: Date.now() })); } catch {}
 }
 function clearCache(key) {
-  try { localStorage.removeItem('cr_cache_' + key); } catch {}
+  try { localStorage.removeItem(cacheKey(key)); } catch {}
 }
 function clearAllCache() {
-  ['drivers', 'trucks', 'flights', 'calendar'].forEach(clearCache);
+  ['drivers', 'trucks', 'flights', 'calendar'].forEach(k => {
+    localStorage.removeItem(`cr_cache_${k}_admin`);
+    if (currentUser?.role === 'field') {
+      const ctx = currentUser.group || currentUser.faena || 'field';
+      localStorage.removeItem(`cr_cache_${k}_${ctx}`);
+    }
+  });
 }
 
 // Carga los pasajes solo cuando se necesitan (pestaña Pasajes, importar, etc.)
@@ -416,28 +464,111 @@ function populateSelectors() {
 }
 
 // ---------- Navegación y Login ----------
-function switchView(role) {
+function switchView(role, user = null) {
   currentRole = role;
+  currentUser = user;
   document.getElementById('view-login').style.display = role ? 'none' : 'block';
   document.getElementById('view-field').style.display = role === 'field' ? 'block' : 'none';
   document.getElementById('view-admin').style.display = role === 'admin' ? 'block' : 'none';
   document.getElementById('topbar-actions').style.display = role ? 'flex' : 'none';
 
   const badge = document.getElementById('role-badge');
-  badge.textContent = role === 'field' ? 'Acceso Encargados' : 'Administrador';
-  if (role === 'field') document.getElementById('qm-date').value = todayISO();
-  if (role === 'admin') {
+  if (role === 'field') {
+    badge.textContent = `Encargado: ${user?.group || user?.faena || 'Terreno'}`;
+    document.getElementById('qm-date').value = todayISO();
+  } else if (role === 'admin') {
+    badge.textContent = 'Administrador';
     const calMonth = document.getElementById('cal-month');
     if (!calMonth.value) calMonth.value = todayISO().slice(0, 7);
   }
-  refreshData();
+  if (role) refreshData();
 }
 
+function showLoginError(msg) {
+  const err = document.getElementById('login-error');
+  const info = document.getElementById('login-info');
+  info.style.display = 'none';
+  err.textContent = msg;
+  err.style.display = 'block';
+}
+
+function showLoginInfo(msg) {
+  const err = document.getElementById('login-error');
+  const info = document.getElementById('login-info');
+  err.style.display = 'none';
+  info.textContent = msg;
+  info.style.display = 'block';
+}
+
+function clearLoginMessages() {
+  document.getElementById('login-error').style.display = 'none';
+  document.getElementById('login-info').style.display = 'none';
+}
+
+// Login con Firebase Auth (email/password)
+document.getElementById('form-login').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  clearLoginMessages();
+  const email = document.getElementById('login-email').value.trim().toLowerCase();
+  const password = document.getElementById('login-password').value;
+  if (!email || !password) return showLoginError('Ingresa correo y contraseña');
+
+  const auth = getAuthInstance();
+  if (!auth) return showLoginError('No se pudo conectar con el servicio de acceso.');
+
+  try {
+    const cred = await auth.signInWithEmailAndPassword(email, password);
+    const user = cred.user;
+    // Esperar a que se carguen los custom claims (puede tardar un poco)
+    await new Promise(r => setTimeout(r, 500));
+    const idTokenResult = await user.getIdTokenResult(true);
+    const claims = idTokenResult.claims || {};
+    const role = claims.admin === true ? 'admin' : (claims.groupAssigned ? 'field' : null);
+    if (!role) return showLoginError('Tu cuenta no tiene permisos asignados. Contacta al admin.');
+
+    const userData = {
+      uid: user.uid,
+      email: user.email,
+      role,
+      group: claims.groupAssigned || null,
+      faena: claims.faenaAssigned || null
+    };
+    document.getElementById('login-email').value = '';
+    document.getElementById('login-password').value = '';
+    switchView(role, userData);
+  } catch (err) {
+    console.error(err);
+    const code = err.code || '';
+    if (code.includes('invalid-email')) showLoginError('El correo no tiene un formato válido.');
+    else if (code.includes('user-disabled')) showLoginError('Esta cuenta está deshabilitada.');
+    else if (code.includes('user-not-found') || code.includes('wrong-password') || code.includes('invalid-credential') || code.includes('invalid-login-credentials')) showLoginError('Correo o contraseña incorrectos.');
+    else if (code.includes('too-many-requests')) showLoginError('Demasiados intentos. Espera unos minutos e inténtalo de nuevo.');
+    else if (code.includes('network-request-failed')) showLoginError('Sin conexión. Revisa tu internet e inténtalo de nuevo.');
+    else showLoginError(`Error: ${err.message}`);
+  }
+});
+
+// Recuperar contraseña
+document.getElementById('btn-forgot-password').addEventListener('click', async () => {
+  const email = document.getElementById('login-email').value.trim().toLowerCase();
+  if (!email) return showLoginError('Primero ingresa tu correo arriba.');
+  const auth = getAuthInstance();
+  if (!auth) return showLoginError('No hay conexión con Auth.');
+  try {
+    await auth.sendPasswordResetEmail(email);
+    showLoginInfo(`Se envió un enlace de recuperación a ${email}.`);
+  } catch (err) {
+    if (err.code === 'auth/user-not-found') showLoginError('No existe una cuenta con ese correo.');
+    else showLoginError(`No se pudo enviar: ${err.message}`);
+  }
+});
+
+// Legacy PIN login (fallback)
 document.getElementById('form-login-field').addEventListener('submit', (e) => {
   e.preventDefault();
   if (document.getElementById('pin-field').value.trim() === getSettings().pinField) {
     document.getElementById('pin-field').value = '';
-    switchView('field');
+    switchView('field', { role: 'field', group: 'Grupo 1', faena: 'Chañaral' });
   } else showToast('Clave incorrecta');
 });
 
@@ -445,11 +576,44 @@ document.getElementById('form-login-admin').addEventListener('submit', (e) => {
   e.preventDefault();
   if (document.getElementById('pin-admin').value.trim() === getSettings().pinAdmin) {
     document.getElementById('pin-admin').value = '';
-    switchView('admin');
+    switchView('admin', { role: 'admin' });
   } else showToast('Clave de administrador incorrecta');
 });
 
-document.getElementById('btn-logout').addEventListener('click', () => switchView(null));
+document.getElementById('btn-logout').addEventListener('click', () => {
+  const auth = getAuthInstance();
+  if (auth) auth.signOut().catch(() => {});
+  switchView(null);
+});
+
+// Auto-login si ya hay sesión activa
+(async () => {
+  const auth = getAuthInstance();
+  if (auth) {
+    auth.onAuthStateChanged(async (user) => {
+      if (user && !currentRole) {
+        try {
+          await new Promise(r => setTimeout(r, 500));
+          const idTokenResult = await user.getIdTokenResult(true);
+          const claims = idTokenResult.claims || {};
+          const role = claims.admin === true ? 'admin' : (claims.groupAssigned ? 'field' : null);
+          if (role) {
+            const userData = {
+              uid: user.uid,
+              email: user.email,
+              role,
+              group: claims.groupAssigned || null,
+              faena: claims.faenaAssigned || null
+            };
+            switchView(role, userData);
+          }
+        } catch { /* ignorar, ir a login manual */ }
+      } else if (!user && currentRole) {
+        switchView(null);
+      }
+    });
+  }
+})();
 
 // Tabs Terreno
 document.querySelectorAll('[data-field-tab]').forEach((btn) => {
@@ -2198,6 +2362,31 @@ document.querySelectorAll('.modal-backdrop').forEach((bg) => {
   bg.addEventListener('click', () => { bg.closest('.modal').style.display = 'none'; });
 });
 
+function renderUserRolesList() {
+  const s = getSettings();
+  const roles = s.userRoles || {};
+  const container = document.getElementById('user-roles-list');
+  if (!container) return;
+  container.innerHTML = Object.entries(roles).map(([email, data]) => `
+    <div class="user-role-row" data-email="${email}">
+      <span class="user-role-email">${email}</span>
+      <span class="user-role-badge badge-${data.role === 'admin' ? 'blue' : 'green'}">${data.role === 'admin' ? 'Admin' : 'Encargado'}</span>
+      <span class="user-role-group">${data.group || '-'}</span>
+      <span class="user-role-faena">${data.faena || '-'}</span>
+      <button type="button" class="btn btn-ghost btn-sm btn-del-user" data-email="${email}">Eliminar</button>
+    </div>
+  `).join('') || '<p style="color:var(--muted);padding:10px;">No hay usuarios configurados. Los permisos reales se definen en Firebase Console → Custom Claims.</p>';
+
+  container.querySelectorAll('.btn-del-user').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const email = btn.dataset.email;
+      delete roles[email];
+      saveSettings({ ...s, userRoles: roles });
+      renderUserRolesList();
+    });
+  });
+}
+
 document.getElementById('btn-open-settings').addEventListener('click', () => {
   const s = getSettings();
   document.getElementById('cfg-pin-field').value = s.pinField;
@@ -2208,12 +2397,32 @@ document.getElementById('btn-open-settings').addEventListener('click', () => {
   document.getElementById('cfg-g3-shift').value = s.groupShifts['Grupo 3'];
   document.getElementById('cfg-toc-shift').value = s.groupShifts['Tocopilla'];
   document.getElementById('cfg-firebase').value = s.firebaseConfig || '';
+  renderUserRolesList();
   openModal('modal-settings');
+});
+
+document.getElementById('btn-add-user').addEventListener('click', () => {
+  const email = document.getElementById('new-user-email').value.trim().toLowerCase();
+  const role = document.getElementById('new-user-role').value;
+  const group = document.getElementById('new-user-group').value;
+  const faena = document.getElementById('new-user-faena').value.trim();
+  if (!email) return showToast('Ingresa un correo');
+  if (role === 'field' && !group && !faena) return showToast('Encargados requieren grupo o faena');
+
+  const s = getSettings();
+  s.userRoles = s.userRoles || {};
+  s.userRoles[email] = { role, group: group || null, faena: faena || null };
+  saveSettings(s);
+  renderUserRolesList();
+  document.getElementById('new-user-email').value = '';
+  document.getElementById('new-user-faena').value = '';
+  showToast(`Usuario ${email} agregado (configura Custom Claims en Firebase Console)`);
 });
 
 document.getElementById('form-settings').addEventListener('submit', async (e) => {
   e.preventDefault();
   firestoreDb = null;
+  authInstance = null; // reiniciar auth si cambia config
   saveSettings({
     pinField: document.getElementById('cfg-pin-field').value.trim() || '1234',
     pinAdmin: document.getElementById('cfg-pin-admin').value.trim() || '9999',
@@ -2225,6 +2434,7 @@ document.getElementById('form-settings').addEventListener('submit', async (e) =>
       'Grupo 3': document.getElementById('cfg-g3-shift').value,
       'Tocopilla': document.getElementById('cfg-toc-shift').value
     }
+    // userRoles se maneja por separado con btn-add-user
   });
   clearAllCache(); // cambia la conexión a Firebase → recarga todo
   await refreshData(true);
