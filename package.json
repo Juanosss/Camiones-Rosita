@@ -2,10 +2,20 @@
   "name": "camiones-rosita",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "scripts": {
     "start": "python3 -m http.server 8080 --bind 127.0.0.1",
     "firebase:login": "npx --yes firebase-tools login",
     "firebase:use": "npx --yes firebase-tools use --add",
-    "deploy": "npx --yes firebase-tools deploy --only hosting,firestore"
+    "deploy": "npx --yes firebase-tools deploy --only hosting,firestore",
+    "users:list": "node scripts/manage-users.js list",
+    "users:add": "node scripts/manage-users.js add",
+    "users:remove": "node scripts/manage-users.js remove",
+    "users:claims": "node scripts/manage-users.js claims",
+    "users:sync": "node scripts/manage-users.js sync-local"
+  },
+  "dependencies": {
+    "firebase-admin": "^12.0.0",
+    "dotenv": "^16.4.0"
   }
 }
